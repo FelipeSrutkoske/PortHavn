@@ -19,8 +19,13 @@ import (
 	"gatewatch/internal/tui"
 )
 
-// Version can be overridden at build time via -ldflags.
-var Version = "0.1.0"
+// Version, Commit, Date, and Repo can be overridden at build time via -ldflags.
+var (
+	Version = "0.1.0"
+	Commit  = "dev"
+	Date    = ""
+	Repo    = "flqs/Gatewatch"
+)
 
 // Execute runs the Gatewatch root command.
 func Execute() error {
@@ -56,6 +61,7 @@ func newRootCmd() *cobra.Command {
 		newFreeCmd(),
 		newWaitCmd(),
 		newWatchCmd(),
+		newUpdateCmd(),
 	)
 	return root
 }

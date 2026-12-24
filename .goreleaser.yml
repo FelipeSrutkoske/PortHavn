@@ -1,0 +1,47 @@
+version: 2
+
+project_name: gatewatch
+
+before:
+  hooks:
+    - go mod tidy
+    - go test ./...
+
+builds:
+  - id: gatewatch
+    main: ./cmd/gatewatch
+    binary: gatewatch
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w
+      - -X gatewatch/internal/cli.Version={{.Tag}}
+      - -X gatewatch/internal/cli.Commit={{.ShortCommit}}
+      - -X gatewatch/internal/cli.Date={{.Date}}
+      - -X gatewatch/internal/cli.Repo={{.Env.GITHUB_REPOSITORY}}
+
+archives:
+  - id: default
+    formats:
+      - tar.gz
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - README.md
+      - LICENSE*
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^chore:"

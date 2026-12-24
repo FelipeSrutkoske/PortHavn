@@ -2,17 +2,50 @@
 
 CLI e TUI em Go com **Charmbracelet** (`bubbletea` + `lipgloss`) para descobrir, inspecionar e liberar portas ocupadas sem perder tempo caçando PID no terminal.
 
-## Instalação / Build
+## Instalação
+
+### Via script (Linux / macOS — padrão open-source)
 
 ```bash
-go build -o gatewatch ./cmd/gatewatch
+curl -fsSL https://raw.githubusercontent.com/flqs/Gatewatch/main/install.sh | sh
 ```
 
-Para usar de qualquer lugar:
+Opções via variáveis de ambiente:
 
 ```bash
-mv gatewatch ~/.local/bin/gatewatch
-# ou crie um alias curto: alias gw=gatewatch
+INSTALL_DIR=/usr/local/bin VERSION=v0.1.0 curl -fsSL https://raw.githubusercontent.com/flqs/Gatewatch/main/install.sh | sh
+```
+
+### Via `make install` (build local)
+
+```bash
+make install   # instala em ~/.local/bin/gatewatch
+```
+
+### Via `go install`
+
+```bash
+go install github.com/flqs/Gatewatch/cmd/gatewatch@latest
+```
+
+## Atualização (`gatewatch update`)
+
+```bash
+gatewatch update           # verifica e atualiza para a última release do GitHub (com SHA-256)
+gatewatch update --check   # apenas verifica se há nova versão
+gatewatch update -y        # atualiza sem pedir confirmação
+gatewatch update --version v0.2.0
+```
+
+> Para apontar para outro fork/repositório: use `--repo owner/repo` ou `GATEWATCH_REPO=owner/repo`.
+
+## Publicando uma nova release
+
+O projeto já inclui `.goreleaser.yml` e `.github/workflows/release.yml`. Ao criar e enviar uma tag `v*`, o GitHub Actions compila binários estáticos para `linux`/`darwin` (`amd64`/`arm64`), gera `checksums.txt` e publica na aba **Releases**:
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
 ```
 
 ## Uso rápido
