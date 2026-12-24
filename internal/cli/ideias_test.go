@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -284,5 +285,68 @@ func TestKillDryRunAndExactParityWithConfirmedKill(t *testing.T) {
 	}
 	if !emptyPlan.DryRun || len(emptyPlan.Targets) != 0 {
 		t.Fatalf("expected empty dry-run plan, got %+v", emptyPlan)
+	}
+}
+
+func TestKillScanFailedCodeAndBlockedInteractivePrompt(t *testing.T) {
+	// 1. Scanner failure in --json and --dry-run --json must emit code "scan_failed", not "invalid_pid_selection".
+	failScanner := &stubScanner{err: errors.New("ss/lsof indisponível")}
+	killCalls := 0
+	deps := cliDeps{
+		newScanner: func() ports.Scanner { return failScanner },
+		killEntry: func(ctx context.Context, entry model.PortEntry, opts ports.KillOptions) model.KillResult {
+			killCalls++
+			return model.KillResult{}
+		},
+	}
+
+	for _, args := range [][]string{
+		{"kill", "3000", "--json", "--yes"},
+		{"kill", "3000", "--dry-run", "--json"},
+	} {
+		var stdout bytes.Buffer
+		cmd := newRootCmdWithDeps(deps)
+		cmd.SetOut(&stdout)
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs(args)
+		if err := cmd.Execute(); err == nil {
+			t.Fatalf("expected error for %v", args)
+		}
+		var payload killErrorJSON
+		if err := json.Unmarshal(stdout.Bytes(), &payload); err != nil {
+			t.Fatalf("invalid JSON for %v: %v\n%s", args, err, stdout.String())
+		}
+		if payload.Code != "scan_failed" || !strings.Contains(payload.Error, "ss/lsof indisponível") {
+			t.Fatalf("unexpected error payload for %v: %+v", args, payload)
+		}
+	}
+
+	// 2. Blocked single target (PID 1 and PID 0) in interactive mode must print reason and refuse without prompting "Enviar blocked?".
+	for _, pid := range []int{0, 1} {
+		sc := &stubScanner{entries: []model.PortEntry{
+			{Port: 22, Protocol: model.ProtoTCP, Address: "0.0.0.0", Process: model.ProcessInfo{PID: pid, Name: "init", Unknown: pid == 0}},
+		}}
+		deps.newScanner = func() ports.Scanner { return sc }
+		var stdout bytes.Buffer
+		cmd := newRootCmdWithDeps(deps)
+		cmd.SetOut(&stdout)
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetIn(strings.NewReader("s\n"))
+		cmd.SetArgs([]string{"kill", "22"})
+		err := cmd.Execute()
+		if err == nil {
+			t.Fatalf("expected blocked error for PID %d", pid)
+		}
+		out := stdout.String()
+		if strings.Contains(out, "Enviar blocked?") {
+			t.Fatalf("must not prompt 'Enviar blocked?' for PID %d, got:\n%s", pid, out)
+		}
+		if !strings.Contains(out, "bloqueio:") {
+			t.Fatalf("expected blocked reason printed for PID %d, got:\n%s", pid, out)
+		}
+	}
+
+	if killCalls != 0 {
+		t.Fatalf("expected 0 kill calls, got %d", killCalls)
 	}
 }

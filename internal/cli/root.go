@@ -345,12 +345,12 @@ func newKillCmd(deps cliDeps) *cobra.Command {
 			defer cancel()
 
 			scanner := deps.newScanner()
-			plan, targets, err := prepareKillPlan(ctx, deps, scanner, port, proto, flagPIDs, flagForce, flagTree, flagDocker, flagDryRun)
+			plan, targets, errCode, err := prepareKillPlan(ctx, deps, scanner, port, proto, flagPIDs, flagForce, flagTree, flagDocker, flagDryRun)
 			if err != nil {
 				if flagJSON {
 					if jErr := printJSONTo(out, killErrorJSON{
 						Error:   err.Error(),
-						Code:    "invalid_pid_selection",
+						Code:    errCode,
 						Port:    port,
 						Targets: targets,
 					}); jErr != nil {
@@ -443,6 +443,13 @@ func newKillCmd(deps cliDeps) *cobra.Command {
 
 				reader := bufio.NewReader(cmd.InOrStdin())
 				if len(plan.Targets) == 1 {
+					if plan.Targets[0].Action == "blocked" {
+						reason := plan.Targets[0].BlockedReason
+						if reason == "" {
+							reason = fmt.Sprintf("ação bloqueada para a porta %d", port)
+						}
+						return fmt.Errorf("%s", reason)
+					}
 					fmt.Fprintf(out, "Enviar %s? [s/N]: ", plan.Targets[0].Action)
 					answer, _ := reader.ReadString('\n')
 					answer = strings.TrimSpace(strings.ToLower(answer))
@@ -527,17 +534,17 @@ func prepareKillPlan(
 	proto model.Protocol,
 	flagPIDs []int,
 	force, tree, docker, dryRun bool,
-) (ports.KillPlan, []model.PortEntry, error) {
+) (ports.KillPlan, []model.PortEntry, string, error) {
 	snap, err := scanner.Scan(ctx)
 	if err != nil {
-		return ports.KillPlan{}, nil, err
+		return ports.KillPlan{}, nil, "scan_failed", err
 	}
 	matches := ports.FindByPort(snap.Entries, port, proto)
 	targets := dedupeKillTargets(expandKillOwners(matches, deps.enrichProc))
 	if len(flagPIDs) > 0 {
 		selected, selErr := filterTargetsByPID(targets, flagPIDs)
 		if selErr != nil {
-			return ports.KillPlan{}, targets, selErr
+			return ports.KillPlan{}, targets, "invalid_pid_selection", selErr
 		}
 		targets = selected
 	}
@@ -564,7 +571,7 @@ func prepareKillPlan(
 		Fingerprint: ports.ComputeKillPlanFingerprint(planTargets),
 		Targets:     planTargets,
 		Warnings:    warnings,
-	}, targets, nil
+	}, targets, "", nil
 }
 
 func printKillPlan(out io.Writer, plan ports.KillPlan) {
@@ -576,9 +583,6 @@ func printKillPlan(out io.Writer, plan ports.KillPlan) {
 		}
 		printPlanTargetLine(out, label, pt)
 		fmt.Fprintf(out, "    ação: %s\n", pt.Action)
-		if pt.BlockedReason != "" {
-			fmt.Fprintf(out, "    bloqueio: %s\n", pt.BlockedReason)
-		}
 	}
 	fmt.Fprintf(out, "Fingerprint do plano: %s\n", plan.Fingerprint)
 }
@@ -596,6 +600,8 @@ func printPlanTargetLine(out io.Writer, label string, pt ports.KillTargetPlan) {
 	}
 	if pt.ContainerAmbiguous {
 		fmt.Fprintf(out, "    aviso: associação de container ambígua (%s)\n", formatCandidates(pt.ContainerCandidates))
+	} else if pt.BlockedReason != "" {
+		fmt.Fprintf(out, "    bloqueio: %s\n", pt.BlockedReason)
 	}
 	if len(pt.Descendants) > 0 {
 		fmt.Fprintf(out, "    descendentes detectados: %s\n", formatPIDs(pt.Descendants))
