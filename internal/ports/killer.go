@@ -4,10 +4,21 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"strings"
 	"syscall"
 	"time"
 
 	"havn/internal/model"
+)
+
+const defaultMaxTreeDepth = 32
+
+var (
+	killSignal = syscall.Kill
+	dockerExec = func(ctx context.Context, runtime, action, ref string) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, runtime, action, ref)
+		return cmd.CombinedOutput()
+	}
 )
 
 // KillOptions configures how a port owner should be terminated.
@@ -16,6 +27,94 @@ type KillOptions struct {
 	Tree          bool
 	UseDocker     bool
 	VerifyTimeout time.Duration
+	Scanner       Scanner
+}
+
+// TreeResult summarizes detected descendant PIDs and platform or depth limits.
+type TreeResult struct {
+	PIDs      []int
+	Truncated bool
+	Supported bool
+	Warning   string
+}
+
+// InspectTree discovers the process tree rooted at rootPID using the default depth limit.
+func InspectTree(rootPID int) TreeResult {
+	return collectTreePIDs(rootPID, defaultMaxTreeDepth)
+}
+
+// RevalidateTarget verifies via scanner that the target socket owner, process start
+// identity, and container ID still match immediately before acting.
+func RevalidateTarget(ctx context.Context, scanner Scanner, target model.PortEntry, useDocker bool) error {
+	snap, err := scanner.Scan(ctx)
+	if err != nil {
+		return fmt.Errorf("falha ao revalidar dono da porta %d: %w", target.Port, err)
+	}
+
+	targetAddr := normalizeHostAddr(target.Address)
+	var matching []model.PortEntry
+	for _, e := range snap.Entries {
+		if e.Protocol != target.Protocol || e.Port != target.Port {
+			continue
+		}
+		if normalizeHostAddr(e.Address) != targetAddr {
+			continue
+		}
+		matching = append(matching, e)
+	}
+	if len(matching) == 0 {
+		return fmt.Errorf("alvo não está mais ocupando a porta %d/%s em %s; atualize e tente novamente",
+			target.Port, strings.ToUpper(string(target.Protocol)), target.Address)
+	}
+
+	if useDocker || target.Container != nil {
+		if target.ContainerAmbiguous || target.Container == nil {
+			return fmt.Errorf("associação de container na porta %d é ambígua; ação automática bloqueada", target.Port)
+		}
+		wantID := containerIdentity(target.Container)
+		for _, e := range matching {
+			if e.ContainerAmbiguous {
+				return fmt.Errorf("associação de container na porta %d tornou-se ambígua; selecione novamente", target.Port)
+			}
+			if e.Container != nil && containerIdentity(e.Container) == wantID {
+				return nil
+			}
+		}
+		return fmt.Errorf("container da porta %d mudou desde a seleção; atualize e selecione novamente", target.Port)
+	}
+
+	if target.Process.PID <= 0 {
+		return nil
+	}
+
+	for _, e := range matching {
+		if !containsPID(e.AllPIDs(), target.Process.PID) {
+			continue
+		}
+		if e.Container != nil || e.ContainerAmbiguous {
+			return fmt.Errorf("porta %d passou a estar associada a um container; selecione novamente", target.Port)
+		}
+		if e.Process.PID == target.Process.PID {
+			if target.Process.StartID != "" && e.Process.StartID != target.Process.StartID {
+				return fmt.Errorf("processo PID %d mudou desde a seleção (reuso de PID detectado); selecione novamente", target.Process.PID)
+			}
+			if target.Process.StartID == "" && target.Process.StartTime > 0 && e.Process.StartTime != target.Process.StartTime {
+				return fmt.Errorf("processo PID %d mudou desde a seleção (início alterado); selecione novamente", target.Process.PID)
+			}
+		}
+		return nil
+	}
+	return fmt.Errorf("dono da porta %d mudou desde a seleção (PID %d não ocupa mais o socket); selecione novamente",
+		target.Port, target.Process.PID)
+}
+
+func containsPID(pids []int, target int) bool {
+	for _, p := range pids {
+		if p == target {
+			return true
+		}
+	}
+	return false
 }
 
 // KillEntry terminates the process or Docker container holding entry's port.
@@ -24,8 +123,43 @@ func KillEntry(ctx context.Context, entry model.PortEntry, opts KillOptions) mod
 		opts.VerifyTimeout = 2500 * time.Millisecond
 	}
 
+	containerName := ""
+	if entry.Container != nil {
+		containerName = entry.Container.Name
+	}
+
+	if opts.UseDocker && entry.ContainerAmbiguous {
+		names := formatContainerCandidates(entry.ContainerCandidates)
+		msg := fmt.Sprintf("recusado: associação de container ambígua na porta %d (%s)", entry.Port, names)
+		return model.KillResult{
+			Port:     entry.Port,
+			Signal:   "blocked",
+			Released: false,
+			State:    "blocked",
+			Error:    msg,
+			Message:  msg,
+		}
+	}
+
+	if opts.Scanner != nil {
+		if err := RevalidateTarget(ctx, opts.Scanner, entry, opts.UseDocker); err != nil {
+			msg := err.Error()
+			return model.KillResult{
+				Port:          entry.Port,
+				PID:           entry.Process.PID,
+				ContainerName: containerName,
+				Signal:        "aborted",
+				Released:      false,
+				State:         "changed",
+				Changed:       true,
+				Error:         msg,
+				Message:       msg,
+			}
+		}
+	}
+
 	// Container stop path
-	if opts.UseDocker && entry.Container != nil && entry.Container.Name != "" {
+	if opts.UseDocker && entry.Container != nil && (entry.Container.ID != "" || entry.Container.Name != "") {
 		action := "stop"
 		sigLabel := "docker stop"
 		if opts.Force {
@@ -36,29 +170,49 @@ func KillEntry(ctx context.Context, entry model.PortEntry, opts KillOptions) mod
 		if runtime == "" {
 			runtime = "docker"
 		}
+		containerRef := entry.Container.ID
+		if containerRef == "" {
+			containerRef = entry.Container.Name
+		}
+		display := entry.Container.Name
+		if display == "" {
+			display = containerRef
+		}
 		cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(cctx, runtime, action, entry.Container.Name)
-		out, err := cmd.CombinedOutput()
+		out, err := dockerExec(cctx, runtime, action, containerRef)
 		if err != nil {
+			msg := fmt.Sprintf("falha ao executar %s %s: %v (%s)", sigLabel, display, err, string(out))
 			return model.KillResult{
 				Port:          entry.Port,
-				ContainerName: entry.Container.Name,
+				ContainerName: display,
 				Signal:        sigLabel,
 				Released:      false,
-				Message:       fmt.Sprintf("falha ao executar %s %s: %v (%s)", sigLabel, entry.Container.Name, err, string(out)),
+				State:         string(PortListening),
+				Error:         err.Error(),
+				Message:       msg,
 			}
 		}
-		released := waitUntilTCPFree(entry.Port, entry.Protocol, opts.VerifyTimeout)
-		msg := fmt.Sprintf("container %s parado (%s)", entry.Container.Name, sigLabel)
-		if !released {
-			msg += " — porta ainda pode estar liberando"
+		status, verifyErr := waitUntilPortFree(ctx, entry.Port, entry.Address, entry.Protocol, opts)
+		released := status == PortFree
+		msg := fmt.Sprintf("container %s parado (%s)", display, sigLabel)
+		errText := ""
+		switch status {
+		case PortFree:
+			msg += fmt.Sprintf(" — porta %d liberada", entry.Port)
+		case PortIndeterminate:
+			errText = errString(verifyErr)
+			msg += fmt.Sprintf(" — não foi possível confirmar liberação da porta %d (estado indeterminado: %s)", entry.Port, errText)
+		default:
+			msg += fmt.Sprintf(" — porta %d ainda ocupada", entry.Port)
 		}
 		return model.KillResult{
 			Port:          entry.Port,
-			ContainerName: entry.Container.Name,
+			ContainerName: display,
 			Signal:        sigLabel,
 			Released:      released,
+			State:         string(status),
+			Error:         errText,
 			Message:       msg,
 		}
 	}
@@ -66,20 +220,26 @@ func KillEntry(ctx context.Context, entry model.PortEntry, opts KillOptions) mod
 	// Process signal path
 	pid := entry.Process.PID
 	if pid <= 0 {
+		msg := fmt.Sprintf("PID indisponível para a porta %d (tente rodar com sudo ou use docker stop)", entry.Port)
 		return model.KillResult{
 			Port:     entry.Port,
 			Signal:   "none",
 			Released: false,
-			Message:  fmt.Sprintf("PID indisponível para a porta %d (tente rodar com sudo ou use docker stop)", entry.Port),
+			State:    "blocked",
+			Error:    msg,
+			Message:  msg,
 		}
 	}
 	if pid == 1 {
+		msg := "recusado: PID 1 (init do sistema) não pode ser encerrado pelo havn"
 		return model.KillResult{
 			Port:     entry.Port,
 			PID:      pid,
 			Signal:   "blocked",
 			Released: false,
-			Message:  "recusado: PID 1 (init do sistema) não pode ser encerrado pelo havn",
+			State:    "blocked",
+			Error:    msg,
+			Message:  msg,
 		}
 	}
 
@@ -91,8 +251,11 @@ func KillEntry(ctx context.Context, entry model.PortEntry, opts KillOptions) mod
 	}
 
 	targets := []int{pid}
+	treeWarning := ""
 	if opts.Tree {
-		targets = collectTreePIDs(pid, 4)
+		tree := collectTreePIDs(pid, defaultMaxTreeDepth)
+		targets = tree.PIDs
+		treeWarning = tree.Warning
 	}
 
 	var firstErr error
@@ -102,7 +265,7 @@ func KillEntry(ctx context.Context, entry model.PortEntry, opts KillOptions) mod
 		if targetPID <= 1 {
 			continue
 		}
-		if err := syscall.Kill(targetPID, sig); err != nil {
+		if err := killSignal(targetPID, sig); err != nil {
 			if err != syscall.ESRCH && firstErr == nil {
 				firstErr = err
 			}
@@ -112,92 +275,239 @@ func KillEntry(ctx context.Context, entry model.PortEntry, opts KillOptions) mod
 	}
 
 	if killed == 0 && firstErr != nil {
+		msg := fmt.Sprintf("erro ao enviar %s para PID %d: %v", sigName, pid, firstErr)
 		return model.KillResult{
 			Port:     entry.Port,
 			PID:      pid,
 			Signal:   sigName,
 			Tree:     opts.Tree,
+			TreePIDs: targets,
 			Released: false,
-			Message:  fmt.Sprintf("erro ao enviar %s para PID %d: %v", sigName, pid, firstErr),
+			State:    string(PortListening),
+			Error:    firstErr.Error(),
+			Warning:  treeWarning,
+			Message:  msg,
 		}
 	}
 
-	released := waitUntilTCPFree(entry.Port, entry.Protocol, opts.VerifyTimeout)
+	status, verifyErr := waitUntilPortFree(ctx, entry.Port, entry.Address, entry.Protocol, opts)
+	released := status == PortFree
 	var msg string
 	if opts.Tree && len(targets) > 1 {
 		msg = fmt.Sprintf("%s enviado para árvore do PID %d (%d processos)", sigName, pid, killed)
 	} else {
 		msg = fmt.Sprintf("%s enviado para %s (PID %d)", sigName, entry.DisplayName(), pid)
 	}
-	if released {
+	errText := ""
+	switch status {
+	case PortFree:
 		msg += fmt.Sprintf(" — porta %d liberada", entry.Port)
-	} else if !opts.Force {
-		msg += fmt.Sprintf(" — porta %d ainda ocupada (tente SIGKILL / -9)", entry.Port)
-	} else {
-		msg += fmt.Sprintf(" — porta %d ainda responde", entry.Port)
+	case PortIndeterminate:
+		errText = errString(verifyErr)
+		msg += fmt.Sprintf(" — não foi possível confirmar liberação da porta %d (estado indeterminado: %s)", entry.Port, errText)
+	default:
+		if !opts.Force {
+			msg += fmt.Sprintf(" — porta %d ainda ocupada (tente SIGKILL / -9)", entry.Port)
+		} else {
+			msg += fmt.Sprintf(" — porta %d ainda responde", entry.Port)
+		}
+	}
+	if treeWarning != "" {
+		msg += " | aviso: " + treeWarning
 	}
 
+	var treePIDs []int
+	if opts.Tree {
+		treePIDs = targets
+	}
 	return model.KillResult{
 		Port:     entry.Port,
 		PID:      pid,
 		Signal:   sigName,
 		Tree:     opts.Tree,
+		TreePIDs: treePIDs,
 		Released: released,
+		State:    string(status),
+		Error:    errText,
+		Warning:  treeWarning,
 		Message:  msg,
 	}
 }
 
-func collectTreePIDs(rootPID int, maxDepth int) []int {
+func formatContainerCandidates(candidates []*model.ContainerInfo) string {
+	parts := make([]string, 0, len(candidates))
+	for _, c := range candidates {
+		if c == nil {
+			continue
+		}
+		if c.ID != "" {
+			parts = append(parts, fmt.Sprintf("%s (%s)", c.Name, c.ID))
+		} else {
+			parts = append(parts, c.Name)
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+func errString(err error) string {
+	if err == nil {
+		return "erro desconhecido"
+	}
+	return err.Error()
+}
+
+func collectTreePIDs(rootPID int, maxDepth int) TreeResult {
+	if rootPID <= 1 {
+		return TreeResult{PIDs: []int{rootPID}, Supported: HasProc()}
+	}
+	if !HasProc() {
+		return TreeResult{
+			PIDs:      []int{rootPID},
+			Supported: false,
+			Warning:   "/proc indisponível nesta plataforma: apenas o processo principal será encerrado (descendentes não puderam ser enumerados)",
+		}
+	}
+
 	seen := make(map[int]bool)
 	var order []int
+	truncated := false
 	var walk func(pid, depth int)
 	walk = func(pid, depth int) {
-		if pid <= 1 || seen[pid] || depth > maxDepth {
+		if pid <= 1 || seen[pid] {
 			return
 		}
 		seen[pid] = true
 		order = append(order, pid)
-		for _, child := range FindChildPIDs(pid) {
+		children, _, _ := FindChildPIDsDetailed(pid)
+		if depth >= maxDepth {
+			if len(children) > 0 {
+				truncated = true
+			}
+			return
+		}
+		for _, child := range children {
 			walk(child, depth+1)
 		}
 	}
 	walk(rootPID, 0)
-	return order
+
+	warning := ""
+	if truncated {
+		warning = fmt.Sprintf("árvore de processos excedeu a profundidade máxima (%d): alguns descendentes podem ter sido omitidos", maxDepth)
+	}
+	return TreeResult{
+		PIDs:      order,
+		Truncated: truncated,
+		Supported: true,
+		Warning:   warning,
+	}
 }
 
-func waitUntilTCPFree(port int, proto model.Protocol, timeout time.Duration) bool {
-	if proto == model.ProtoUDP {
-		time.Sleep(150 * time.Millisecond)
-		return true
+func waitUntilPortFree(ctx context.Context, port int, addr string, proto model.Protocol, opts KillOptions) (PortProbeStatus, error) {
+	checkOnce := func() (PortProbeStatus, error) {
+		if proto == model.ProtoUDP {
+			scanner := opts.Scanner
+			if scanner == nil {
+				scanner = NewSystemScanner()
+			}
+			snap, err := scanner.Scan(ctx)
+			if err != nil {
+				return PortIndeterminate, err
+			}
+			for _, e := range snap.Entries {
+				if e.Protocol == model.ProtoUDP && e.Port == port && addressesOverlap(e.Address, addr) {
+					return PortListening, nil
+				}
+			}
+			return PortFree, nil
+		}
+
+		// For injected mock scanners (non-SystemScanner), verify against the scanner directly.
+		if opts.Scanner != nil {
+			if _, isSystem := opts.Scanner.(*SystemScanner); !isSystem {
+				snap, err := opts.Scanner.Scan(ctx)
+				if err != nil {
+					return PortIndeterminate, err
+				}
+				for _, e := range snap.Entries {
+					if e.Protocol == model.ProtoTCP && e.Port == port && addressesOverlap(e.Address, addr) {
+						return PortListening, nil
+					}
+				}
+				return PortFree, nil
+			}
+		}
+
+		// System TCP verification checks the requested address (including IPv6) and distinguishes errors.
+		res := ProbeTCPPort(port, addr)
+		if res.Status != PortFree {
+			return res.Status, res.Err
+		}
+		if opts.Scanner != nil {
+			snap, err := opts.Scanner.Scan(ctx)
+			if err != nil {
+				return PortIndeterminate, err
+			}
+			for _, e := range snap.Entries {
+				if e.Protocol == model.ProtoTCP && e.Port == port && addressesOverlap(e.Address, addr) {
+					return PortListening, nil
+				}
+			}
+		}
+		return PortFree, nil
 	}
-	deadline := time.Now().Add(timeout)
+
+	deadline := time.Now().Add(opts.VerifyTimeout)
 	for {
-		if IsPortFree(port) {
-			return true
+		status, err := checkOnce()
+		if status == PortFree {
+			return PortFree, nil
+		}
+		if status == PortIndeterminate {
+			return PortIndeterminate, err
 		}
 		if time.Now().After(deadline) {
-			return false
+			return PortListening, nil
 		}
-		time.Sleep(100 * time.Millisecond)
+		timer := time.NewTimer(100 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return PortIndeterminate, ctx.Err()
+		case <-timer.C:
+		}
 	}
 }
 
-// WaitForPort polls until the TCP port becomes free (untilFree=true) or open (untilFree=false).
+// WaitForPort polls until the TCP port becomes free (untilFree=true) or open (untilFree=false)
+// across IPv4 and IPv6.
 func WaitForPort(ctx context.Context, port int, untilFree bool, interval time.Duration) error {
+	return WaitForPortAddr(ctx, port, "", untilFree, interval)
+}
+
+// WaitForPortAddr polls until the TCP port on addr becomes free (untilFree=true) or
+// listening (untilFree=false), surfacing indeterminate probe errors instead of assuming occupancy.
+func WaitForPortAddr(ctx context.Context, port int, addr string, untilFree bool, interval time.Duration) error {
 	if interval <= 0 {
 		interval = 250 * time.Millisecond
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
-	check := func() bool {
-		free := IsPortFree(port)
-		if untilFree {
-			return free
+	check := func() (bool, error) {
+		res := ProbeTCPPort(port, addr)
+		if res.Status == PortIndeterminate {
+			return false, fmt.Errorf("estado indeterminado ao verificar porta %d (%s): %w", port, res.Address, res.Err)
 		}
-		return !free
+		if untilFree {
+			return res.Status == PortFree, nil
+		}
+		return res.Status == PortListening, nil
 	}
-	if check() {
+
+	if done, err := check(); err != nil {
+		return err
+	} else if done {
 		return nil
 	}
 	for {
@@ -209,7 +519,9 @@ func WaitForPort(ctx context.Context, port int, untilFree bool, interval time.Du
 			}
 			return fmt.Errorf("timeout esperando porta %d ficar %s", port, state)
 		case <-ticker.C:
-			if check() {
+			if done, err := check(); err != nil {
+				return err
+			} else if done {
 				return nil
 			}
 		}

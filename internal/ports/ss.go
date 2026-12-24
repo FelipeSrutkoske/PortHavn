@@ -102,6 +102,9 @@ func ParseSS(output string) []model.PortEntry {
 // parseHostPort splits addresses like "127.0.0.1:3000", "0.0.0.0:80", "[::]:5432", "*:3000", "[::1%lo]:53".
 func parseHostPort(s string) (string, int, bool) {
 	s = strings.TrimSpace(s)
+	if s == "" || strings.Contains(s, "->") {
+		return "", 0, false
+	}
 	lastColon := strings.LastIndex(s, ":")
 	if lastColon == -1 || lastColon == len(s)-1 {
 		return "", 0, false

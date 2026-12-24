@@ -52,7 +52,8 @@ func ParseLsof(output string) []model.PortEntry {
 			continue
 		}
 
-		addr, port, ok := parseHostPort(nameField)
+		localField, _, _ := strings.Cut(nameField, "->")
+		addr, port, ok := parseHostPort(localField)
 		if !ok {
 			continue
 		}

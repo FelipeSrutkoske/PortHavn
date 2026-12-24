@@ -87,6 +87,7 @@ type ProcessInfo struct {
 	MemoryKB   int64    `json:"memory_kb,omitempty"`
 	Uptime     string   `json:"uptime,omitempty"`
 	StartTime  int64    `json:"start_time_unix,omitempty"`
+	StartID    string   `json:"start_id,omitempty"`
 	Children   []int    `json:"children,omitempty"`
 	Unknown    bool     `json:"unknown,omitempty"`
 	IsSystem   bool     `json:"is_system,omitempty"`
@@ -103,11 +104,30 @@ type PortEntry struct {
 	Description string         `json:"description,omitempty"`
 	ProjectHint string         `json:"project_hint,omitempty"`
 	Category    Category       `json:"category"`
-	Process     ProcessInfo    `json:"process"`
-	Container   *ContainerInfo `json:"container,omitempty"`
-	Pinned      bool           `json:"pinned,omitempty"`
-	IsNew       bool           `json:"-"`
-	ExtraPIDs   []int          `json:"extra_pids,omitempty"`
+	Process             ProcessInfo      `json:"process"`
+	Container           *ContainerInfo   `json:"container,omitempty"`
+	ContainerAmbiguous  bool             `json:"container_ambiguous,omitempty"`
+	ContainerCandidates []*ContainerInfo `json:"container_candidates,omitempty"`
+	Pinned              bool             `json:"pinned,omitempty"`
+	IsNew               bool             `json:"-"`
+	ExtraPIDs           []int            `json:"extra_pids,omitempty"`
+}
+
+// AllPIDs returns all unique positive PIDs associated with this socket, primary first.
+func (p PortEntry) AllPIDs() []int {
+	seen := make(map[int]bool, 1+len(p.ExtraPIDs))
+	out := make([]int, 0, 1+len(p.ExtraPIDs))
+	if p.Process.PID > 0 {
+		seen[p.Process.PID] = true
+		out = append(out, p.Process.PID)
+	}
+	for _, pid := range p.ExtraPIDs {
+		if pid > 0 && !seen[pid] {
+			seen[pid] = true
+			out = append(out, pid)
+		}
+	}
+	return out
 }
 
 // Key uniquely identifies a listening port slot.
@@ -226,7 +246,12 @@ type KillResult struct {
 	ContainerName string `json:"container_name,omitempty"`
 	Signal        string `json:"signal"`
 	Tree          bool   `json:"tree,omitempty"`
+	TreePIDs      []int  `json:"tree_pids,omitempty"`
 	Released      bool   `json:"released"`
+	State         string `json:"state,omitempty"` // "free", "occupied", "indeterminate", "changed", "blocked"
+	Changed       bool   `json:"changed,omitempty"`
+	Error         string `json:"error,omitempty"`
+	Warning       string `json:"warning,omitempty"`
 	Message       string `json:"message"`
 }
 

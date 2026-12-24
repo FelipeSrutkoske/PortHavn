@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +11,14 @@ import (
 
 	"havn/internal/model"
 )
+
+type fakeScanner struct {
+	fn func(ctx context.Context) (model.Snapshot, error)
+}
+
+func (f fakeScanner) Scan(ctx context.Context) (model.Snapshot, error) {
+	return f.fn(ctx)
+}
 
 func sampleSnapshot() model.Snapshot {
 	return model.Snapshot{
@@ -134,5 +144,156 @@ func TestModelSearchFilter(t *testing.T) {
 	m = next.(Model)
 	if len(m.visible) != 2 || m.query != "" {
 		t.Fatalf("expected esc to clear search, got query=%q len=%d", m.query, len(m.visible))
+	}
+}
+
+func TestStaleScanDoesNotRestoreKilledProcess(t *testing.T) {
+	m := New(Options{})
+	m.width = 120
+	m.height = 30
+
+	oldSnap := sampleSnapshot()
+	newSnap := model.Snapshot{
+		Source:    "ss",
+		Timestamp: time.Now(),
+		Entries:   []model.PortEntry{oldSnap.Entries[1]}, // port 3000 killed
+	}
+
+	// Simulate scan #1 (old) started, then scan #2 (new) started.
+	m.scanSeq = 1
+	_ = m.startScan() // seq = 2
+	if m.scanSeq != 2 {
+		t.Fatalf("expected scanSeq=2, got %d", m.scanSeq)
+	}
+
+	// New scan (#2) completes first without port 3000.
+	next, _ := m.Update(scanMsg{seq: 2, snapshot: newSnap})
+	m = next.(Model)
+	if len(m.visible) != 1 || m.visible[0].Port != 5432 {
+		t.Fatalf("expected only port 5432 after newer scan, got %+v", m.visible)
+	}
+
+	// Old scan (#1) arrives late containing port 3000 — must be ignored.
+	next, _ = m.Update(scanMsg{seq: 1, snapshot: oldSnap})
+	m = next.(Model)
+	if len(m.visible) != 1 || m.visible[0].Port != 5432 {
+		t.Fatalf("stale scan restored killed process: %+v", m.visible)
+	}
+
+	// Late error on stale scan must not overwrite lastErr.
+	next, _ = m.Update(scanMsg{seq: 1, err: errors.New("stale error")})
+	m = next.(Model)
+	if m.lastErr != "" {
+		t.Fatalf("stale scan error leaked into model: %q", m.lastErr)
+	}
+}
+
+func TestConfirmKillRevalidatesChangedOwner(t *testing.T) {
+	currentOwner := model.PortEntry{
+		Port:     3000,
+		Protocol: model.ProtoTCP,
+		Address:  "127.0.0.1",
+		Process:  model.ProcessInfo{PID: 9999, Name: "new-node", StartID: "222"},
+	}
+	sc := fakeScanner{fn: func(ctx context.Context) (model.Snapshot, error) {
+		return model.Snapshot{Entries: []model.PortEntry{currentOwner}}, nil
+	}}
+
+	m := New(Options{Scanner: sc})
+	m.width = 120
+	m.height = 30
+	m.loading = false
+	m.applySnapshot(model.Snapshot{
+		Source:    "ss",
+		Timestamp: time.Now(),
+		Entries: []model.PortEntry{
+			{
+				Port:     3000,
+				Protocol: model.ProtoTCP,
+				Address:  "127.0.0.1",
+				Process:  model.ProcessInfo{PID: 1001, Name: "old-node", StartID: "111"},
+			},
+		},
+	})
+
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
+	m = next.(Model)
+	if m.mode != modeConfirmKill {
+		t.Fatalf("expected modeConfirmKill, got %v", m.mode)
+	}
+
+	// Confirm kill while scanner now reports PID 9999 on port 3000.
+	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = next.(Model)
+	if cmd == nil {
+		t.Fatal("expected kill command batch")
+	}
+
+	var done killDoneMsg
+	found := false
+	batch := cmd()
+	if bm, ok := batch.(tea.BatchMsg); ok && len(bm) >= 2 {
+		if msg, ok := bm[1]().(killDoneMsg); ok {
+			done = msg
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("did not find killDoneMsg in batch")
+	}
+	if !done.result.Changed || done.result.Released {
+		t.Fatalf("expected changed/aborted kill result, got %+v", done.result)
+	}
+}
+
+func TestKillModalBlocksAmbiguousContainerAndCyclesExtraPIDs(t *testing.T) {
+	m := New(Options{})
+	m.width = 130
+	m.height = 36
+	m.loading = false
+	m.applySnapshot(model.Snapshot{
+		Source:    "ss",
+		Timestamp: time.Now(),
+		Entries: []model.PortEntry{
+			{
+				Port:               8080,
+				Protocol:           model.ProtoTCP,
+				Address:            "0.0.0.0",
+				Process:            model.ProcessInfo{PID: 9001, Name: "node"},
+				ExtraPIDs:          []int{9002},
+				ContainerAmbiguous: true,
+				ContainerCandidates: []*model.ContainerInfo{
+					{ID: "id-a", Name: "web-a", Runtime: "docker"},
+					{ID: "id-b", Name: "web-b", Runtime: "docker"},
+				},
+			},
+		},
+	})
+
+	if !strings.Contains(m.View(), "9002") || !strings.Contains(m.View(), "CONTAINER AMBÍGUO") {
+		t.Fatalf("expected inspector to show extra PID and ambiguity warning:\n%s", m.View())
+	}
+
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
+	m = next.(Model)
+	if m.killDocker {
+		t.Fatal("killDocker must stay false when container association is ambiguous")
+	}
+	if !strings.Contains(m.View(), "ambígua") || !strings.Contains(m.View(), "1/2") {
+		t.Fatalf("expected modal ambiguity warning and owner switcher:\n%s", m.View())
+	}
+
+	// Tab switches to extra owner PID 9002.
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m = next.(Model)
+	if m.killTarget.Process.PID != 9002 {
+		t.Fatalf("expected tab to switch owner to 9002, got %d", m.killTarget.Process.PID)
+	}
+
+	// Confirming must refuse ambiguous container association without launching KillEntry.
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = next.(Model)
+	if !strings.Contains(m.toast, "ambígua") {
+		t.Fatalf("expected ambiguity toast, got %q", m.toast)
 	}
 }

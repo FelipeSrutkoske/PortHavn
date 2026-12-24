@@ -60,6 +60,7 @@ type Options struct {
 }
 
 type scanMsg struct {
+	seq      uint64
 	snapshot model.Snapshot
 	err      error
 }
@@ -106,11 +107,14 @@ type Model struct {
 	paused     bool
 	loading    bool
 
-	mode       viewMode
-	killTarget model.PortEntry
-	killForce  bool
-	killTree   bool
-	killDocker bool
+	mode         viewMode
+	killTarget   model.PortEntry
+	killOwners   []model.PortEntry
+	killOwnerIdx int
+	killForce    bool
+	killTree     bool
+	killTreeInfo ports.TreeResult
+	killDocker   bool
 
 	freeStart int
 	freeList  []int
@@ -120,6 +124,7 @@ type Model struct {
 	toastID    int
 
 	scanning bool
+	scanSeq  uint64
 }
 
 // New creates a new Havn TUI model.
@@ -147,6 +152,8 @@ func New(opts Options) Model {
 		activeTab: activeTab,
 		query:     opts.InitialQuery,
 		loading:   true,
+		scanning:  true,
+		scanSeq:   1,
 		freeStart: 3000,
 	}
 }
@@ -160,16 +167,22 @@ func Run(opts Options) error {
 }
 
 func (m Model) Init() tea.Cmd {
-	return tea.Batch(m.doScanCmd(), m.tickCmd())
+	return tea.Batch(m.doScanCmd(m.scanSeq), m.tickCmd())
 }
 
-func (m Model) doScanCmd() tea.Cmd {
+func (m *Model) startScan() tea.Cmd {
+	m.scanSeq++
+	m.scanning = true
+	return m.doScanCmd(m.scanSeq)
+}
+
+func (m Model) doScanCmd(seq uint64) tea.Cmd {
 	scanner := m.scanner
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
 		snap, err := scanner.Scan(ctx)
-		return scanMsg{snapshot: snap, err: err}
+		return scanMsg{seq: seq, snapshot: snap, err: err}
 	}
 }
 
@@ -201,12 +214,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var cmds []tea.Cmd
 		cmds = append(cmds, m.tickCmd())
 		if !m.paused && !m.scanning && m.mode != modeConfirmKill {
-			m.scanning = true
-			cmds = append(cmds, m.doScanCmd())
+			cmds = append(cmds, m.startScan())
 		}
 		return m, tea.Batch(cmds...)
 
 	case scanMsg:
+		if msg.seq < m.scanSeq {
+			return m, nil
+		}
 		m.scanning = false
 		m.loading = false
 		if msg.err != nil {
@@ -219,11 +234,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case killDoneMsg:
 		lvl := toastSuccess
-		if !msg.result.Released {
+		if msg.result.Changed {
+			lvl = toastWarning
+		} else if !msg.result.Released {
 			lvl = toastWarning
 		}
-		m.scanning = true
-		return m, tea.Batch(m.setToast(msg.result.Message, lvl), m.doScanCmd())
+		return m, tea.Batch(m.setToast(msg.result.Message, lvl), m.startScan())
 
 	case freePortsMsg:
 		m.freeStart = msg.start
@@ -511,11 +527,9 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.paused {
 			return m, m.setToast("atualização automática pausada", toastInfo)
 		}
-		m.scanning = true
-		return m, tea.Batch(m.setToast("atualização automática retomada", toastSuccess), m.doScanCmd())
+		return m, tea.Batch(m.setToast("atualização automática retomada", toastSuccess), m.startScan())
 	case "r":
-		m.scanning = true
-		return m, tea.Batch(m.setToast("atualizando portas...", toastInfo), m.doScanCmd())
+		return m, tea.Batch(m.setToast("atualizando portas...", toastInfo), m.startScan())
 	case "enter":
 		if _, ok := m.selectedEntry(); ok && m.width < 112 {
 			m.mode = modeInspectModal
@@ -561,10 +575,33 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) openKillModal(e model.PortEntry, force bool) {
-	m.killTarget = e
+	owners := make([]model.PortEntry, 0, 1+len(e.ExtraPIDs))
+	primary := e
+	primary.ExtraPIDs = nil
+	owners = append(owners, primary)
+	for _, extraPID := range e.ExtraPIDs {
+		if extraPID <= 0 || extraPID == e.Process.PID {
+			continue
+		}
+		extra := e
+		extra.ExtraPIDs = nil
+		extra.Process = model.ProcessInfo{
+			PID:  extraPID,
+			Name: e.Process.Name,
+		}
+		ports.EnrichFromProc(&extra.Process)
+		owners = append(owners, extra)
+	}
+	m.killOwners = owners
+	m.killOwnerIdx = 0
+	m.killTarget = owners[0]
 	m.killForce = force
-	m.killTree = len(e.Process.Children) > 0
-	m.killDocker = e.Container != nil
+	m.killDocker = m.killTarget.Container != nil && !m.killTarget.ContainerAmbiguous
+	m.killTree = len(m.killTarget.Process.Children) > 0 && !m.killDocker
+	m.killTreeInfo = ports.TreeResult{}
+	if m.killTree && m.killTarget.Process.PID > 0 {
+		m.killTreeInfo = ports.InspectTree(m.killTarget.Process.PID)
+	}
 	m.mode = modeConfirmKill
 }
 
@@ -605,25 +642,45 @@ func (m Model) handleConfirmKillKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "esc", "n", "q":
 		m.mode = modeNormal
 		return m, nil
+	case "tab", "o":
+		if len(m.killOwners) > 1 {
+			m.killOwnerIdx = (m.killOwnerIdx + 1) % len(m.killOwners)
+			m.killTarget = m.killOwners[m.killOwnerIdx]
+			m.killDocker = m.killTarget.Container != nil && !m.killTarget.ContainerAmbiguous
+			m.killTreeInfo = ports.TreeResult{}
+			if m.killTree && !m.killDocker && m.killTarget.Process.PID > 0 {
+				m.killTreeInfo = ports.InspectTree(m.killTarget.Process.PID)
+			}
+		}
+		return m, nil
 	case "f":
 		m.killForce = !m.killForce
 		return m, nil
 	case "t":
 		if !m.killDocker {
 			m.killTree = !m.killTree
+			m.killTreeInfo = ports.TreeResult{}
+			if m.killTree && m.killTarget.Process.PID > 0 {
+				m.killTreeInfo = ports.InspectTree(m.killTarget.Process.PID)
+			}
 		}
 		return m, nil
 	case "d":
-		if m.killTarget.Container != nil {
+		if m.killTarget.Container != nil && !m.killTarget.ContainerAmbiguous {
 			m.killDocker = !m.killDocker
 		}
 		return m, nil
 	case "y", "enter":
 		target := m.killTarget
+		if target.ContainerAmbiguous {
+			m.mode = modeNormal
+			return m, m.setToast("associação de container ambígua — ação automática bloqueada", toastWarning)
+		}
 		opts := ports.KillOptions{
 			Force:     m.killForce,
 			Tree:      m.killTree && !m.killDocker,
-			UseDocker: m.killDocker && target.Container != nil,
+			UseDocker: m.killDocker && target.Container != nil && !target.ContainerAmbiguous,
+			Scanner:   m.scanner,
 		}
 		m.mode = modeNormal
 		toastCmd := m.setToast(fmt.Sprintf("encerrando porta %d...", target.Port), toastInfo)

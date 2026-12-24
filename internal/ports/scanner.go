@@ -2,12 +2,15 @@ package ports
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os/exec"
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"havn/internal/model"
@@ -17,6 +20,24 @@ import (
 type Scanner interface {
 	Scan(ctx context.Context) (model.Snapshot, error)
 }
+
+// PortProbeStatus distinguishes free, actively listening, and unverifiable port states.
+type PortProbeStatus string
+
+const (
+	PortFree          PortProbeStatus = "free"
+	PortListening     PortProbeStatus = "listening"
+	PortIndeterminate PortProbeStatus = "indeterminate"
+)
+
+// PortProbeResult summarizes the result of checking a port/address binding.
+type PortProbeResult struct {
+	Status  PortProbeStatus
+	Address string
+	Err     error
+}
+
+var tcpListen = net.Listen
 
 // SystemScanner scans local Linux sockets via `ss` (falling back to `lsof`),
 // enriches process metadata from `/proc`, and attaches Docker container info when available.
@@ -75,8 +96,10 @@ func (s *SystemScanner) Scan(ctx context.Context) (model.Snapshot, error) {
 			hiddenCount++
 		}
 		if dockerMap != nil {
-			key := string(e.Protocol) + ":" + strconv.Itoa(e.Port)
-			if c, ok := dockerMap[key]; ok {
+			if c, ambiguous, candidates := dockerMap.Resolve(e.Protocol, e.Address, e.Port); ambiguous {
+				e.ContainerAmbiguous = true
+				e.ContainerCandidates = candidates
+			} else if c != nil {
 				e.Container = c
 			}
 		}
@@ -209,7 +232,11 @@ func SortEntries(entries []model.PortEntry, mode model.SortMode, desc bool) {
 }
 
 // FindByPort returns all entries listening on a given port.
+// An invalid non-empty proto matches nothing rather than widening the selection.
 func FindByPort(entries []model.PortEntry, port int, proto model.Protocol) []model.PortEntry {
+	if proto != "" && proto != model.ProtoTCP && proto != model.ProtoUDP {
+		return nil
+	}
 	var out []model.PortEntry
 	for _, e := range entries {
 		if e.Port != port {
@@ -223,17 +250,69 @@ func FindByPort(entries []model.PortEntry, port int, proto model.Protocol) []mod
 	return out
 }
 
-// IsPortFree checks whether a TCP port can currently be bound on loopback and wildcard.
-func IsPortFree(port int) bool {
+// ProbeTCPPort checks whether a TCP port on addr (or across IPv4+IPv6 when addr is empty/"*")
+// is free, actively listening (EADDRINUSE), or indeterminate due to an error such as EACCES/EPERM.
+func ProbeTCPPort(port int, addr string) PortProbeResult {
 	if port <= 0 || port > 65535 {
-		return false
+		return PortProbeResult{
+			Status:  PortIndeterminate,
+			Address: addr,
+			Err:     fmt.Errorf("porta inválida: %d", port),
+		}
 	}
-	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
-	if err != nil {
-		return false
+
+	probeOne := func(network, host string, required bool) PortProbeResult {
+		target := net.JoinHostPort(host, strconv.Itoa(port))
+		ln, err := tcpListen(network, target)
+		if err == nil {
+			_ = ln.Close()
+			return PortProbeResult{Status: PortFree, Address: host}
+		}
+		if errors.Is(err, syscall.EADDRINUSE) {
+			return PortProbeResult{Status: PortListening, Address: host, Err: err}
+		}
+		if !required && (errors.Is(err, syscall.EAFNOSUPPORT) || errors.Is(err, syscall.EADDRNOTAVAIL)) {
+			return PortProbeResult{Status: PortFree, Address: host}
+		}
+		return PortProbeResult{Status: PortIndeterminate, Address: host, Err: err}
 	}
-	_ = ln.Close()
-	return true
+
+	norm := normalizeHostAddr(addr)
+	switch norm {
+	case "*":
+		res4 := probeOne("tcp4", "0.0.0.0", true)
+		if res4.Status == PortListening {
+			return res4
+		}
+		res6 := probeOne("tcp6", "::", false)
+		if res6.Status == PortListening {
+			return res6
+		}
+		if res4.Status == PortIndeterminate {
+			return res4
+		}
+		if res6.Status == PortIndeterminate {
+			return res6
+		}
+		return PortProbeResult{Status: PortFree, Address: "*"}
+	case "0.0.0.0":
+		return probeOne("tcp4", "0.0.0.0", true)
+	case "::":
+		return probeOne("tcp6", "::", true)
+	default:
+		if parsed, err := netip.ParseAddr(norm); err == nil {
+			if parsed.Is6() {
+				return probeOne("tcp6", norm, true)
+			}
+			return probeOne("tcp4", norm, true)
+		}
+		return probeOne("tcp", norm, true)
+	}
+}
+
+// IsPortFree reports whether a TCP port is confirmed free across IPv4 and IPv6.
+func IsPortFree(port int) bool {
+	return ProbeTCPPort(port, "").Status == PortFree
 }
 
 // FindFreePorts finds up to count free TCP ports starting from start up to end.

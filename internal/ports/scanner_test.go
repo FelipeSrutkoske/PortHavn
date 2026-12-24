@@ -2,7 +2,9 @@ package ports
 
 import (
 	"context"
+	"errors"
 	"net"
+	"syscall"
 	"testing"
 	"time"
 
@@ -93,5 +95,80 @@ func TestFindFreePorts(t *testing.T) {
 		if p == 38000 {
 			t.Errorf("skipped occupied port 38000 should not be returned")
 		}
+	}
+}
+
+func TestFindByPortRejectsInvalidProto(t *testing.T) {
+	entries := []model.PortEntry{
+		{Port: 5353, Protocol: model.ProtoTCP},
+		{Port: 5353, Protocol: model.ProtoUDP},
+	}
+	if got := FindByPort(entries, 5353, model.Protocol("tpc")); len(got) != 0 {
+		t.Fatalf("expected empty result for invalid proto, got %+v", got)
+	}
+	if got := FindByPort(entries, 5353, model.ProtoTCP); len(got) != 1 || got[0].Protocol != model.ProtoTCP {
+		t.Fatalf("expected only TCP entry, got %+v", got)
+	}
+	if got := FindByPort(entries, 5353, model.ProtoUDP); len(got) != 1 || got[0].Protocol != model.ProtoUDP {
+		t.Fatalf("expected only UDP entry, got %+v", got)
+	}
+	if got := FindByPort(entries, 5353, ""); len(got) != 2 {
+		t.Fatalf("expected both entries when proto omitted, got %+v", got)
+	}
+}
+
+type noopListener struct{}
+
+func (noopListener) Accept() (net.Conn, error) { return nil, errors.New("closed") }
+func (noopListener) Close() error              { return nil }
+func (noopListener) Addr() net.Addr            { return &net.TCPAddr{} }
+
+func TestProbeTCPPortIPv6AndPermissionError(t *testing.T) {
+	orig := tcpListen
+	t.Cleanup(func() { tcpListen = orig })
+
+	// 1. Listener on IPv6 ::1 while IPv4 is free.
+	tcpListen = func(network, address string) (net.Listener, error) {
+		if network == "tcp6" && (address == "[::]:3000" || address == "[::1]:3000") {
+			return nil, syscall.EADDRINUSE
+		}
+		return noopListener{}, nil
+	}
+	if res := ProbeTCPPort(3000, ""); res.Status != PortListening {
+		t.Fatalf("expected PortListening for IPv6 listener on wildcard probe, got %+v", res)
+	}
+	if res := ProbeTCPPort(3000, "::1"); res.Status != PortListening {
+		t.Fatalf("expected PortListening for ::1 probe, got %+v", res)
+	}
+	if IsPortFree(3000) {
+		t.Fatal("IsPortFree must return false when ::1 is listening")
+	}
+
+	// 2. Permission failure must be reported as PortIndeterminate, distinct from listening.
+	tcpListen = func(network, address string) (net.Listener, error) {
+		return nil, syscall.EACCES
+	}
+	res := ProbeTCPPort(80, "")
+	if res.Status != PortIndeterminate || !errors.Is(res.Err, syscall.EACCES) {
+		t.Fatalf("expected PortIndeterminate with EACCES, got %+v", res)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if err := WaitForPortAddr(ctx, 80, "::1", false, 50*time.Millisecond); err == nil || !errors.Is(err, syscall.EACCES) {
+		t.Fatalf("expected WaitForPortAddr(open) to surface EACCES instead of assuming listening, got %v", err)
+	}
+
+	// 3. Missing IPv6 support ignored on wildcard probe when IPv4 is free, indeterminate when ::1 requested.
+	tcpListen = func(network, address string) (net.Listener, error) {
+		if network == "tcp6" {
+			return nil, syscall.EAFNOSUPPORT
+		}
+		return noopListener{}, nil
+	}
+	if res := ProbeTCPPort(3001, ""); res.Status != PortFree {
+		t.Fatalf("expected PortFree on IPv4-only wildcard probe, got %+v", res)
+	}
+	if res := ProbeTCPPort(3001, "::1"); res.Status != PortIndeterminate {
+		t.Fatalf("expected PortIndeterminate when explicit ::1 lacks IPv6 support, got %+v", res)
 	}
 }

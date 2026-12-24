@@ -439,6 +439,17 @@ func (m Model) formatDetails(e model.PortEntry, width int) string {
 		}
 	}
 
+	if e.ContainerAmbiguous {
+		lines = append(lines, "")
+		lines = append(lines, m.theme.amber.Bold(true).Render("CONTAINER AMBÍGUO"))
+		lines = append(lines, m.theme.muted.Render(wrapText("Múltiplos containers coincidem com este socket; ação Docker automática bloqueada.", width)))
+		for _, c := range e.ContainerCandidates {
+			if c != nil {
+				lines = append(lines, m.theme.muted.Render("  - "+c.Name+" ("+c.ID+")"))
+			}
+		}
+	}
+
 	if e.ProjectHint != "" || e.Process.CWD != "" {
 		lines = append(lines, "")
 		lines = append(lines, m.theme.inspectorSect.Render("ORIGEM"))
@@ -454,6 +465,13 @@ func (m Model) formatDetails(e model.PortEntry, width int) string {
 	lines = append(lines, m.theme.inspectorSect.Render("PROCESSO"))
 	if e.Process.PID > 0 {
 		lines = append(lines, kv("PID", strconv.Itoa(e.Process.PID)))
+		if len(e.ExtraPIDs) > 0 {
+			extras := make([]string, len(e.ExtraPIDs))
+			for i, p := range e.ExtraPIDs {
+				extras[i] = strconv.Itoa(p)
+			}
+			lines = append(lines, kv("Extras", strings.Join(extras, ", ")))
+		}
 		lines = append(lines, kv("Nome", e.Process.Name))
 		if e.Process.PPID > 0 {
 			parent := strconv.Itoa(e.Process.PPID)
@@ -555,6 +573,10 @@ func (m Model) renderKillModal() string {
 	b.WriteString(m.theme.coral.Bold(true).Render(fmt.Sprintf("Liberar porta %d/%s?", e.Port, strings.ToUpper(string(e.Protocol)))))
 	b.WriteString("\n\n")
 	b.WriteString(fmt.Sprintf("Alvo:  %s\n", m.theme.bright.Render(e.DisplayName())))
+	if len(m.killOwners) > 1 {
+		b.WriteString(fmt.Sprintf("Dono:  %d/%d (use tab para alternar entre os %d donos)\n",
+			m.killOwnerIdx+1, len(m.killOwners), len(m.killOwners)))
+	}
 	if e.Description != "" {
 		b.WriteString(fmt.Sprintf("Info:  %s\n", m.theme.muted.Render(truncate(e.Description, 50))))
 	}
@@ -566,6 +588,29 @@ func (m Model) renderKillModal() string {
 	}
 	b.WriteString(fmt.Sprintf("Ação:  %s\n", m.theme.amber.Render(modeText)))
 
+	if !m.killDocker && m.killTree {
+		if len(m.killTreeInfo.PIDs) > 1 {
+			desc := make([]string, len(m.killTreeInfo.PIDs)-1)
+			for i, p := range m.killTreeInfo.PIDs[1:] {
+				desc[i] = strconv.Itoa(p)
+			}
+			b.WriteString(fmt.Sprintf("Filhos: %s\n", strings.Join(desc, ", ")))
+		}
+		if m.killTreeInfo.Warning != "" {
+			b.WriteString(m.theme.amber.Render("Aviso: "+m.killTreeInfo.Warning) + "\n")
+		}
+	}
+
+	if e.ContainerAmbiguous {
+		names := make([]string, 0, len(e.ContainerCandidates))
+		for _, c := range e.ContainerCandidates {
+			if c != nil {
+				names = append(names, c.Name+" ("+c.ID+")")
+			}
+		}
+		b.WriteString("\n" + m.theme.coral.Render("Atenção: associação de container ambígua ("+strings.Join(names, ", ")+") — ação automática bloqueada") + "\n")
+	}
+
 	if e.Process.IsSystem && e.Process.DangerWhy != "" {
 		b.WriteString("\n" + m.theme.coral.Render("Atenção: processo de sistema ("+e.Process.DangerWhy+")") + "\n")
 	}
@@ -575,7 +620,10 @@ func (m Model) renderKillModal() string {
 		m.theme.keyCap.Render("enter/y") + " confirmar",
 		m.theme.keyCap.Render("f") + " força",
 	}
-	if e.Container != nil {
+	if len(m.killOwners) > 1 {
+		actions = append(actions, m.theme.keyCap.Render("tab")+" dono")
+	}
+	if e.Container != nil && !e.ContainerAmbiguous {
 		actions = append(actions, m.theme.keyCap.Render("d")+" docker")
 	} else {
 		actions = append(actions, m.theme.keyCap.Render("t")+" árvore")

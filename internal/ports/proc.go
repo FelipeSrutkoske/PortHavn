@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -12,12 +13,20 @@ import (
 	"havn/internal/model"
 )
 
+var procRoot = "/proc"
+
+// HasProc reports whether the configured /proc filesystem is available on this platform.
+func HasProc() bool {
+	info, err := os.Stat(procRoot)
+	return err == nil && info.IsDir()
+}
+
 // EnrichFromProc enriches ProcessInfo using Linux /proc/<pid> files.
 func EnrichFromProc(p *model.ProcessInfo) {
 	if p == nil || p.PID <= 0 {
 		return
 	}
-	base := filepath.Join("/proc", strconv.Itoa(p.PID))
+	base := filepath.Join(procRoot, strconv.Itoa(p.PID))
 	if _, err := os.Stat(base); err != nil {
 		return
 	}
@@ -68,9 +77,13 @@ func EnrichFromProc(p *model.ProcessInfo) {
 	}
 
 	if p.PPID > 0 {
-		if parentComm, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(p.PPID), "comm")); err == nil {
+		if parentComm, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(p.PPID), "comm")); err == nil {
 			p.ParentName = strings.TrimSpace(string(parentComm))
 		}
+	}
+
+	if startID, err := readProcStartID(p.PID); err == nil {
+		p.StartID = startID
 	}
 
 	// Process start time & uptime using /proc/<pid> directory mtime as reliable fallback.
@@ -84,55 +97,111 @@ func EnrichFromProc(p *model.ProcessInfo) {
 	p.Unknown = false
 }
 
+// readProcStartID extracts field 22 (starttime in clock ticks) from /proc/<pid>/stat.
+func readProcStartID(pid int) (string, error) {
+	data, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return "", err
+	}
+	raw := string(data)
+	closeParen := strings.LastIndexByte(raw, ')')
+	if closeParen == -1 || closeParen+1 >= len(raw) {
+		return "", fmt.Errorf("formato inesperado em stat para PID %d", pid)
+	}
+	fields := strings.Fields(raw[closeParen+1:])
+	// Field 3 (state) is index 0 after ')'; field 22 (starttime) is index 19.
+	if len(fields) <= 19 {
+		return "", fmt.Errorf("campos insuficientes em stat para PID %d", pid)
+	}
+	return fields[19], nil
+}
+
 // FindChildPIDs returns direct child PIDs of parentPID from /proc.
 func FindChildPIDs(parentPID int) []int {
-	if parentPID <= 0 {
-		return nil
+	children, _, _ := FindChildPIDsDetailed(parentPID)
+	return children
+}
+
+// FindChildPIDsDetailed enumerates direct child PIDs across all threads of parentPID,
+// falling back to scanning /proc/*/status when task children files are unavailable.
+func FindChildPIDsDetailed(parentPID int) (children []int, warning string, supported bool) {
+	if !HasProc() {
+		return nil, "/proc indisponível nesta plataforma: não é possível enumerar processos filhos", false
 	}
-	// Fast path: Linux exposes direct children per task.
-	childrenPath := filepath.Join("/proc", strconv.Itoa(parentPID), "task", strconv.Itoa(parentPID), "children")
-	if data, err := os.ReadFile(childrenPath); err == nil {
-		fields := strings.Fields(string(data))
-		out := make([]int, 0, len(fields))
-		for _, f := range fields {
-			if pid, err := strconv.Atoi(f); err == nil && pid > 0 {
-				out = append(out, pid)
-			}
-		}
-		return out
+	if parentPID <= 0 {
+		return nil, "", true
 	}
 
-	// Fallback: scan /proc/*/stat for PPID match.
-	entries, err := os.ReadDir("/proc")
-	if err != nil {
-		return nil
-	}
-	var out []int
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		pid, err := strconv.Atoi(e.Name())
-		if err != nil || pid <= 0 || pid == parentPID {
-			continue
-		}
-		statusBytes, err := os.ReadFile(filepath.Join("/proc", e.Name(), "status"))
-		if err != nil {
-			continue
-		}
-		for _, line := range strings.Split(string(statusBytes), "\n") {
-			if strings.HasPrefix(line, "PPid:") {
-				fields := strings.Fields(line)
-				if len(fields) >= 2 {
-					if ppid, err := strconv.Atoi(fields[1]); err == nil && ppid == parentPID {
-						out = append(out, pid)
-					}
+	seen := make(map[int]bool)
+	taskDir := filepath.Join(procRoot, strconv.Itoa(parentPID), "task")
+	taskEntries, taskErr := os.ReadDir(taskDir)
+	needFallback := taskErr != nil
+	readAnyTask := false
+
+	if taskErr == nil {
+		for _, te := range taskEntries {
+			if !te.IsDir() {
+				continue
+			}
+			childrenPath := filepath.Join(taskDir, te.Name(), "children")
+			data, err := os.ReadFile(childrenPath)
+			if err != nil {
+				needFallback = true
+				continue
+			}
+			readAnyTask = true
+			for _, f := range strings.Fields(string(data)) {
+				if pid, convErr := strconv.Atoi(f); convErr == nil && pid > 0 && pid != parentPID {
+					seen[pid] = true
 				}
-				break
 			}
 		}
+		if !readAnyTask {
+			needFallback = true
+		}
 	}
-	return out
+
+	if needFallback {
+		entries, err := os.ReadDir(procRoot)
+		if err == nil {
+			for _, e := range entries {
+				if !e.IsDir() {
+					continue
+				}
+				pid, convErr := strconv.Atoi(e.Name())
+				if convErr != nil || pid <= 0 || pid == parentPID {
+					continue
+				}
+				statusBytes, readErr := os.ReadFile(filepath.Join(procRoot, e.Name(), "status"))
+				if readErr != nil {
+					continue
+				}
+				for _, line := range strings.Split(string(statusBytes), "\n") {
+					if strings.HasPrefix(line, "PPid:") {
+						fields := strings.Fields(line)
+						if len(fields) >= 2 {
+							if ppid, pErr := strconv.Atoi(fields[1]); pErr == nil && ppid == parentPID {
+								seen[pid] = true
+							}
+						}
+						break
+					}
+				}
+			}
+		} else if !readAnyTask {
+			return nil, fmt.Sprintf("não foi possível ler %s para enumerar processos filhos: %v", procRoot, err), false
+		}
+	}
+
+	if len(seen) == 0 {
+		return nil, "", true
+	}
+	out := make([]int, 0, len(seen))
+	for pid := range seen {
+		out = append(out, pid)
+	}
+	sort.Ints(out)
+	return out, "", true
 }
 
 func formatCmdline(raw []byte) string {
