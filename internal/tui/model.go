@@ -1,0 +1,658 @@
+package tui
+
+import (
+	"context"
+	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"gatewatch/internal/config"
+	"gatewatch/internal/model"
+	"gatewatch/internal/ports"
+)
+
+type viewMode int
+
+const (
+	modeNormal viewMode = iota
+	modeSearch
+	modeConfirmKill
+	modeInspectModal
+	modeFreePorts
+	modeHelp
+)
+
+type toastLevel int
+
+const (
+	toastInfo toastLevel = iota
+	toastSuccess
+	toastWarning
+	toastError
+)
+
+type tabItem struct {
+	cat   model.Category
+	label string
+}
+
+var defaultTabs = []tabItem{
+	{model.CatAll, "Todos"},
+	{model.CatDev, "Dev"},
+	{model.CatDocker, "Docker"},
+	{model.CatPinned, "Fixadas"},
+	{model.CatTCP, "TCP"},
+	{model.CatUDP, "UDP"},
+	{model.CatSystem, "Sistema"},
+}
+
+// Options configures the TUI session.
+type Options struct {
+	InitialQuery string
+	InitialTab   model.Category
+	RefreshEvery time.Duration
+	Scanner      ports.Scanner
+}
+
+type scanMsg struct {
+	snapshot model.Snapshot
+	err      error
+}
+
+type tickMsg time.Time
+
+type killDoneMsg struct {
+	result model.KillResult
+}
+
+type clearToastMsg struct {
+	id int
+}
+
+type freePortsMsg struct {
+	start int
+	ports []int
+}
+
+// Model is the Bubble Tea state for Gatewatch.
+type Model struct {
+	theme    theme
+	scanner  ports.Scanner
+	cfg      config.Config
+	interval time.Duration
+
+	width  int
+	height int
+
+	snapshot model.Snapshot
+	all      []model.PortEntry
+	visible  []model.PortEntry
+	prevKeys map[string]bool
+	firstRun bool
+	lastErr  string
+
+	activeTab int
+	query     string
+	sortMode  model.SortMode
+	sortDesc  bool
+	cursor    int
+	offset    int
+	paused    bool
+	loading   bool
+
+	mode       viewMode
+	killTarget model.PortEntry
+	killForce  bool
+	killTree   bool
+	killDocker bool
+
+	freeStart int
+	freeList  []int
+
+	toast      string
+	toastLevel toastLevel
+	toastID    int
+
+	scanning bool
+}
+
+// New creates a new Gatewatch TUI model.
+func New(opts Options) Model {
+	if opts.Scanner == nil {
+		opts.Scanner = ports.NewSystemScanner()
+	}
+	if opts.RefreshEvery <= 0 {
+		opts.RefreshEvery = 2 * time.Second
+	}
+	activeTab := 0
+	for i, t := range defaultTabs {
+		if t.cat == opts.InitialTab {
+			activeTab = i
+			break
+		}
+	}
+	return Model{
+		theme:     newTheme(),
+		scanner:   opts.Scanner,
+		cfg:       config.Load(),
+		interval:  opts.RefreshEvery,
+		prevKeys:  make(map[string]bool),
+		firstRun:  true,
+		activeTab: activeTab,
+		query:     opts.InitialQuery,
+		loading:   true,
+		freeStart: 3000,
+	}
+}
+
+// Run starts the interactive Gatewatch TUI program.
+func Run(opts Options) error {
+	m := New(opts)
+	p := tea.NewProgram(m, tea.WithAltScreen())
+	_, err := p.Run()
+	return err
+}
+
+func (m Model) Init() tea.Cmd {
+	return tea.Batch(m.doScanCmd(), m.tickCmd())
+}
+
+func (m Model) doScanCmd() tea.Cmd {
+	scanner := m.scanner
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		snap, err := scanner.Scan(ctx)
+		return scanMsg{snapshot: snap, err: err}
+	}
+}
+
+func (m Model) tickCmd() tea.Cmd {
+	return tea.Tick(m.interval, func(t time.Time) tea.Msg {
+		return tickMsg(t)
+	})
+}
+
+func (m *Model) setToast(msg string, level toastLevel) tea.Cmd {
+	m.toast = msg
+	m.toastLevel = level
+	m.toastID++
+	id := m.toastID
+	return tea.Tick(4*time.Second, func(time.Time) tea.Msg {
+		return clearToastMsg{id: id}
+	})
+}
+
+func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width = msg.Width
+		m.height = msg.Height
+		m.clampScroll()
+		return m, nil
+
+	case tickMsg:
+		var cmds []tea.Cmd
+		cmds = append(cmds, m.tickCmd())
+		if !m.paused && !m.scanning && m.mode != modeConfirmKill {
+			m.scanning = true
+			cmds = append(cmds, m.doScanCmd())
+		}
+		return m, tea.Batch(cmds...)
+
+	case scanMsg:
+		m.scanning = false
+		m.loading = false
+		if msg.err != nil {
+			m.lastErr = msg.err.Error()
+			return m, nil
+		}
+		m.lastErr = ""
+		m.applySnapshot(msg.snapshot)
+		return m, nil
+
+	case killDoneMsg:
+		lvl := toastSuccess
+		if !msg.result.Released {
+			lvl = toastWarning
+		}
+		m.scanning = true
+		return m, tea.Batch(m.setToast(msg.result.Message, lvl), m.doScanCmd())
+
+	case freePortsMsg:
+		m.freeStart = msg.start
+		m.freeList = msg.ports
+		return m, nil
+
+	case clearToastMsg:
+		if msg.id == m.toastID {
+			m.toast = ""
+		}
+		return m, nil
+
+	case tea.KeyMsg:
+		return m.handleKey(msg)
+	}
+	return m, nil
+}
+
+func (m *Model) applySnapshot(snap model.Snapshot) {
+	m.snapshot = snap
+	entries := make([]model.PortEntry, len(snap.Entries))
+	copy(entries, snap.Entries)
+
+	newKeys := make(map[string]bool, len(entries))
+	for i := range entries {
+		k := entries[i].Key()
+		newKeys[k] = true
+		if !m.firstRun && !m.prevKeys[k] {
+			entries[i].IsNew = true
+		}
+	}
+	m.prevKeys = newKeys
+	m.firstRun = false
+
+	ports.ApplyPinned(entries, m.cfg.PinnedSet())
+	m.all = entries
+	m.recomputeVisible()
+}
+
+func (m *Model) recomputeVisible() {
+	selectedKey := ""
+	if e, ok := m.selectedEntry(); ok {
+		selectedKey = e.Key()
+	}
+
+	cat := defaultTabs[m.activeTab].cat
+	filtered := ports.FilterEntries(m.all, cat, m.query)
+	ports.SortEntries(filtered, m.sortMode, m.sortDesc)
+	m.visible = filtered
+
+	if selectedKey != "" {
+		for i, e := range m.visible {
+			if e.Key() == selectedKey {
+				m.cursor = i
+				m.clampScroll()
+				return
+			}
+		}
+	}
+	if m.cursor >= len(m.visible) {
+		m.cursor = len(m.visible) - 1
+	}
+	if m.cursor < 0 {
+		m.cursor = 0
+	}
+	m.clampScroll()
+}
+
+func (m Model) selectedEntry() (model.PortEntry, bool) {
+	if len(m.visible) == 0 || m.cursor < 0 || m.cursor >= len(m.visible) {
+		return model.PortEntry{}, false
+	}
+	return m.visible[m.cursor], true
+}
+
+func (m Model) tableHeight() int {
+	// header (2) + tabs (2) + optional search (1) + optional pinned (1) + table border (2) + table header (1) + footer (2) + status (1)
+	overhead := 11
+	if m.mode == modeSearch || m.query != "" {
+		overhead++
+	}
+	if len(m.freePinnedPorts()) > 0 {
+		overhead++
+	}
+	h := m.height - overhead
+	if h < 5 {
+		h = 5
+	}
+	return h
+}
+
+func (m *Model) clampScroll() {
+	th := m.tableHeight()
+	if m.cursor < m.offset {
+		m.offset = m.cursor
+	}
+	if m.cursor >= m.offset+th {
+		m.offset = m.cursor - th + 1
+	}
+	if m.offset < 0 {
+		m.offset = 0
+	}
+	maxOff := len(m.visible) - th
+	if maxOff < 0 {
+		maxOff = 0
+	}
+	if m.offset > maxOff {
+		m.offset = maxOff
+	}
+}
+
+func (m Model) freePinnedPorts() []int {
+	if len(m.cfg.PinnedPorts) == 0 {
+		return nil
+	}
+	occupied := make(map[int]bool, len(m.all))
+	for _, e := range m.all {
+		occupied[e.Port] = true
+	}
+	var free []int
+	for _, p := range m.cfg.PinnedPorts {
+		if !occupied[p] {
+			free = append(free, p)
+		}
+	}
+	sort.Ints(free)
+	return free
+}
+
+func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if msg.String() == "ctrl+c" {
+		return m, tea.Quit
+	}
+
+	switch m.mode {
+	case modeSearch:
+		return m.handleSearchKey(msg)
+	case modeConfirmKill:
+		return m.handleConfirmKillKey(msg)
+	case modeInspectModal:
+		switch msg.String() {
+		case "esc", "enter", "q":
+			m.mode = modeNormal
+		case "x", "delete":
+			if e, ok := m.selectedEntry(); ok {
+				m.openKillModal(e, false)
+			}
+		case "X", "K":
+			if e, ok := m.selectedEntry(); ok {
+				m.openKillModal(e, true)
+			}
+		case "c":
+			return m.copySelected("url")
+		case "C":
+			return m.copySelected("cmd")
+		}
+		return m, nil
+	case modeFreePorts:
+		switch msg.String() {
+		case "esc", "q", "n", "enter":
+			m.mode = modeNormal
+		case "c":
+			if len(m.freeList) > 0 {
+				s := strconv.Itoa(m.freeList[0])
+				copyToClipboard(s)
+				m.mode = modeNormal
+				return m, m.setToast(fmt.Sprintf("porta livre %s copiada", s), toastSuccess)
+			}
+		case "r":
+			return m, m.findFreePortsCmd(m.freeStart)
+		case "+":
+			return m, m.findFreePortsCmd(m.freeStart + 100)
+		case "-":
+			next := m.freeStart - 100
+			if next < 1024 {
+				next = 1024
+			}
+			return m, m.findFreePortsCmd(next)
+		}
+		return m, nil
+	case modeHelp:
+		switch msg.String() {
+		case "esc", "q", "?", "enter":
+			m.mode = modeNormal
+		}
+		return m, nil
+	}
+
+	// Normal mode keys
+	switch msg.String() {
+	case "q":
+		return m, tea.Quit
+	case "j", "down":
+		if m.cursor < len(m.visible)-1 {
+			m.cursor++
+			m.clampScroll()
+		}
+	case "k":
+		// If uppercase K is pressed, it's handled below; lowercase k is Vim up? Wait: users expect k = kill or up.
+		// We use up/down + j/k for navigation, and x/d/X/K for kill — let's support BOTH intuitively:
+		// Wait: in CLI port tools, `k` as kill or `x` as kill is very common. Let's check footer clarity!
+		// Using arrows + j/k for navigation and x (SIGTERM), X/K (SIGKILL) is standard Vim-like Bubble Tea ergonomics.
+		if m.cursor > 0 {
+			m.cursor--
+			m.clampScroll()
+		}
+	case "up":
+		if m.cursor > 0 {
+			m.cursor--
+			m.clampScroll()
+		}
+	case "g", "home":
+		m.cursor = 0
+		m.clampScroll()
+	case "G", "end":
+		if len(m.visible) > 0 {
+			m.cursor = len(m.visible) - 1
+			m.clampScroll()
+		}
+	case "pgdown":
+		m.cursor += m.tableHeight()
+		if m.cursor >= len(m.visible) {
+			m.cursor = len(m.visible) - 1
+		}
+		if m.cursor < 0 {
+			m.cursor = 0
+		}
+		m.clampScroll()
+	case "pgup":
+		m.cursor -= m.tableHeight()
+		if m.cursor < 0 {
+			m.cursor = 0
+		}
+		m.clampScroll()
+	case "tab", "l", "right":
+		m.activeTab = (m.activeTab + 1) % len(defaultTabs)
+		m.cursor = 0
+		m.offset = 0
+		m.recomputeVisible()
+	case "shift+tab", "h", "left":
+		m.activeTab = (m.activeTab - 1 + len(defaultTabs)) % len(defaultTabs)
+		m.cursor = 0
+		m.offset = 0
+		m.recomputeVisible()
+	case "1", "2", "3", "4", "5", "6", "7":
+		idx := int(msg.String()[0] - '1')
+		if idx >= 0 && idx < len(defaultTabs) {
+			m.activeTab = idx
+			m.cursor = 0
+			m.offset = 0
+			m.recomputeVisible()
+		}
+	case "/":
+		m.mode = modeSearch
+	case "esc":
+		if m.query != "" {
+			m.query = ""
+			m.recomputeVisible()
+		}
+	case "s":
+		m.sortMode = m.sortMode.Next()
+		m.recomputeVisible()
+		return m, m.setToast(fmt.Sprintf("ordenado por %s", m.sortMode.Label()), toastInfo)
+	case "S":
+		m.sortDesc = !m.sortDesc
+		m.recomputeVisible()
+	case "p", " ":
+		m.paused = !m.paused
+		if m.paused {
+			return m, m.setToast("atualização automática pausada", toastInfo)
+		}
+		m.scanning = true
+		return m, tea.Batch(m.setToast("atualização automática retomada", toastSuccess), m.doScanCmd())
+	case "r":
+		m.scanning = true
+		return m, tea.Batch(m.setToast("atualizando portas...", toastInfo), m.doScanCmd())
+	case "enter":
+		if _, ok := m.selectedEntry(); ok && m.width < 112 {
+			m.mode = modeInspectModal
+		}
+	case "x", "delete":
+		if e, ok := m.selectedEntry(); ok {
+			m.openKillModal(e, false)
+		}
+	case "X", "K":
+		if e, ok := m.selectedEntry(); ok {
+			m.openKillModal(e, true)
+		}
+	case "f":
+		if e, ok := m.selectedEntry(); ok {
+			pinned := m.cfg.TogglePinned(e.Port)
+			if err := config.Save(m.cfg); err != nil {
+				return m, m.setToast(fmt.Sprintf("erro ao salvar config: %v", err), toastError)
+			}
+			ports.ApplyPinned(m.all, m.cfg.PinnedSet())
+			m.recomputeVisible()
+			if pinned {
+				return m, m.setToast(fmt.Sprintf("porta %d fixada", e.Port), toastSuccess)
+			}
+			return m, m.setToast(fmt.Sprintf("porta %d removida das fixadas", e.Port), toastInfo)
+		}
+	case "c", "y":
+		return m.copySelected("url")
+	case "C":
+		return m.copySelected("cmd")
+	case "Y":
+		return m.copySelected("pid")
+	case "n":
+		start := 3000
+		if qn, err := strconv.Atoi(strings.TrimSpace(m.query)); err == nil && qn > 0 && qn < 65500 {
+			start = qn
+		}
+		m.mode = modeFreePorts
+		return m, m.findFreePortsCmd(start)
+	case "?":
+		m.mode = modeHelp
+	}
+	return m, nil
+}
+
+func (m *Model) openKillModal(e model.PortEntry, force bool) {
+	m.killTarget = e
+	m.killForce = force
+	m.killTree = len(e.Process.Children) > 0
+	m.killDocker = e.Container != nil
+	m.mode = modeConfirmKill
+}
+
+func (m Model) handleSearchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.Type {
+	case tea.KeyEsc:
+		m.query = ""
+		m.mode = modeNormal
+		m.recomputeVisible()
+		return m, nil
+	case tea.KeyEnter:
+		m.mode = modeNormal
+		return m, nil
+	case tea.KeyBackspace:
+		if len(m.query) > 0 {
+			runes := []rune(m.query)
+			m.query = string(runes[:len(runes)-1])
+			m.cursor = 0
+			m.recomputeVisible()
+		}
+		return m, nil
+	case tea.KeyRunes:
+		m.query += string(msg.Runes)
+		m.cursor = 0
+		m.recomputeVisible()
+		return m, nil
+	case tea.KeySpace:
+		m.query += " "
+		m.cursor = 0
+		m.recomputeVisible()
+		return m, nil
+	}
+	return m, nil
+}
+
+func (m Model) handleConfirmKillKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc", "n", "q":
+		m.mode = modeNormal
+		return m, nil
+	case "f":
+		m.killForce = !m.killForce
+		return m, nil
+	case "t":
+		if !m.killDocker {
+			m.killTree = !m.killTree
+		}
+		return m, nil
+	case "d":
+		if m.killTarget.Container != nil {
+			m.killDocker = !m.killDocker
+		}
+		return m, nil
+	case "y", "enter":
+		target := m.killTarget
+		opts := ports.KillOptions{
+			Force:     m.killForce,
+			Tree:      m.killTree && !m.killDocker,
+			UseDocker: m.killDocker && target.Container != nil,
+		}
+		m.mode = modeNormal
+		toastCmd := m.setToast(fmt.Sprintf("encerrando porta %d...", target.Port), toastInfo)
+		return m, tea.Batch(toastCmd, func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			defer cancel()
+			res := ports.KillEntry(ctx, target, opts)
+			return killDoneMsg{result: res}
+		})
+	}
+	return m, nil
+}
+
+func (m Model) copySelected(kind string) (tea.Model, tea.Cmd) {
+	e, ok := m.selectedEntry()
+	if !ok {
+		return m, nil
+	}
+	var val, label string
+	switch kind {
+	case "pid":
+		if e.Process.PID <= 0 {
+			return m, m.setToast("PID indisponível para copiar", toastWarning)
+		}
+		val = strconv.Itoa(e.Process.PID)
+		label = fmt.Sprintf("PID %s copiado", val)
+	case "cmd":
+		val = e.Process.Cmdline
+		if val == "" {
+			val = e.DisplayName()
+		}
+		label = "comando copiado"
+	default:
+		val = e.URL()
+		label = fmt.Sprintf("%s copiado", val)
+	}
+	copyToClipboard(val)
+	return m, m.setToast(label, toastSuccess)
+}
+
+func (m Model) findFreePortsCmd(start int) tea.Cmd {
+	occupied := make(map[int]bool, len(m.all))
+	for _, e := range m.all {
+		occupied[e.Port] = true
+	}
+	return func() tea.Msg {
+		found := ports.FindFreePorts(start, 65535, 5, occupied)
+		return freePortsMsg{start: start, ports: found}
+	}
+}
