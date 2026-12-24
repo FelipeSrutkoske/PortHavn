@@ -2,6 +2,8 @@ package ports
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"os/exec"
@@ -39,6 +41,124 @@ type TreeResult struct {
 	Truncated bool
 	Supported bool
 	Warning   string
+}
+
+// KillTargetPlan describes the exact action that would be executed for one resolved owner.
+type KillTargetPlan struct {
+	Port                int                    `json:"port"`
+	Protocol            model.Protocol         `json:"protocol"`
+	Address             string                 `json:"address"`
+	DisplayName         string                 `json:"display_name"`
+	PID                 int                    `json:"pid,omitempty"`
+	StartID             string                 `json:"start_id,omitempty"`
+	StartTime           int64                  `json:"start_time_unix,omitempty"`
+	Container           *model.ContainerInfo   `json:"container,omitempty"`
+	ContainerAmbiguous  bool                   `json:"container_ambiguous,omitempty"`
+	ContainerCandidates []*model.ContainerInfo `json:"container_candidates,omitempty"`
+	UseDocker           bool                   `json:"use_docker"`
+	Action              string                 `json:"action"`
+	Tree                bool                   `json:"tree,omitempty"`
+	TreePIDs            []int                  `json:"tree_pids,omitempty"`
+	Descendants         []int                  `json:"descendants,omitempty"`
+	IsSystem            bool                   `json:"is_system,omitempty"`
+	DangerReason        string                 `json:"danger_reason,omitempty"`
+	BlockedReason       string                 `json:"blocked_reason,omitempty"`
+	Warning             string                 `json:"warning,omitempty"`
+	Entry               model.PortEntry        `json:"-"`
+}
+
+// KillPlan is a non-destructive preview of the exact resolved target set for a port.
+type KillPlan struct {
+	Port        int              `json:"port"`
+	Protocol    model.Protocol   `json:"protocol,omitempty"`
+	DryRun      bool             `json:"dry_run"`
+	Fingerprint string           `json:"fingerprint"`
+	Targets     []KillTargetPlan `json:"targets"`
+	Warnings    []string         `json:"warnings,omitempty"`
+}
+
+// BuildTargetPlan resolves the exact signal/container action and detected tree for entry without side effects.
+func BuildTargetPlan(entry model.PortEntry, opts KillOptions, inspectTree func(int) TreeResult) KillTargetPlan {
+	useDocker := opts.UseDocker && entry.Container != nil && !entry.ContainerAmbiguous
+	plan := KillTargetPlan{
+		Port:                entry.Port,
+		Protocol:            entry.Protocol,
+		Address:             entry.Address,
+		DisplayName:         entry.DisplayName(),
+		PID:                 entry.Process.PID,
+		StartID:             entry.Process.StartID,
+		StartTime:           entry.Process.StartTime,
+		Container:           entry.Container,
+		ContainerAmbiguous:  entry.ContainerAmbiguous,
+		ContainerCandidates: entry.ContainerCandidates,
+		UseDocker:           useDocker,
+		Tree:                opts.Tree && !useDocker,
+		IsSystem:            entry.Process.IsSystem,
+		DangerReason:        entry.Process.DangerWhy,
+		Entry:               entry,
+	}
+
+	if entry.ContainerAmbiguous {
+		plan.Action = "blocked"
+		plan.BlockedReason = fmt.Sprintf("associação de container ambígua na porta %d (%s)", entry.Port, formatContainerCandidates(entry.ContainerCandidates))
+		plan.Warning = plan.BlockedReason
+		return plan
+	}
+	if useDocker {
+		if entry.Container.ID == "" && entry.Container.Name == "" {
+			plan.Action = "blocked"
+			plan.BlockedReason = fmt.Sprintf("identificador de container ausente na porta %d", entry.Port)
+			return plan
+		}
+		if opts.Force {
+			plan.Action = "docker kill"
+		} else {
+			plan.Action = "docker stop"
+		}
+		return plan
+	}
+	if entry.Process.PID <= 0 {
+		plan.Action = "blocked"
+		plan.BlockedReason = fmt.Sprintf("PID indisponível para a porta %d (tente rodar com sudo ou use docker stop)", entry.Port)
+		return plan
+	}
+	if entry.Process.PID == 1 {
+		plan.Action = "blocked"
+		plan.BlockedReason = "recusado: PID 1 (init do sistema) não pode ser encerrado pelo havn"
+		return plan
+	}
+	if opts.Force {
+		plan.Action = "SIGKILL"
+	} else {
+		plan.Action = "SIGTERM"
+	}
+	if plan.Tree {
+		if inspectTree == nil {
+			inspectTree = InspectTree
+		}
+		tree := inspectTree(entry.Process.PID)
+		plan.TreePIDs = tree.PIDs
+		if len(tree.PIDs) > 1 {
+			plan.Descendants = append([]int(nil), tree.PIDs[1:]...)
+		}
+		plan.Warning = tree.Warning
+	}
+	return plan
+}
+
+// ComputeKillPlanFingerprint returns a stable hash over resolved target identities, actions, and tree PIDs.
+func ComputeKillPlanFingerprint(targets []KillTargetPlan) string {
+	h := sha256.New()
+	for _, t := range targets {
+		cid := ""
+		if t.Container != nil {
+			cid = containerIdentity(t.Container)
+		}
+		fmt.Fprintf(h, "%s:%d:%s|pid=%d|start=%s:%d|cid=%s|amb=%t|act=%s|tree=%v\n",
+			t.Protocol, t.Port, normalizeHostAddr(t.Address),
+			t.PID, t.StartID, t.StartTime, cid, t.ContainerAmbiguous, t.Action, t.TreePIDs)
+	}
+	return hex.EncodeToString(h.Sum(nil)[:8])
 }
 
 // InspectTree discovers the process tree rooted at rootPID using the default depth limit.

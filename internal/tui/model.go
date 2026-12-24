@@ -607,6 +607,16 @@ func (m *Model) openKillModal(e model.PortEntry, force bool) {
 	m.mode = modeConfirmKill
 }
 
+func (m Model) currentKillPlan() ports.KillTargetPlan {
+	return ports.BuildTargetPlan(m.killTarget, ports.KillOptions{
+		Force:     m.killForce,
+		Tree:      m.killTree && !m.killDocker,
+		UseDocker: m.killDocker && m.killTarget.Container != nil && !m.killTarget.ContainerAmbiguous,
+	}, func(int) ports.TreeResult {
+		return m.killTreeInfo
+	})
+}
+
 func (m Model) handleSearchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.Type {
 	case tea.KeyEsc:
@@ -673,15 +683,16 @@ func (m Model) handleConfirmKillKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case "y", "enter":
-		target := m.killTarget
-		if target.ContainerAmbiguous {
+		plan := m.currentKillPlan()
+		if plan.ContainerAmbiguous {
 			m.mode = modeNormal
 			return m, m.setToast("associação de container ambígua — ação automática bloqueada", toastWarning)
 		}
+		target := plan.Entry
 		opts := ports.KillOptions{
 			Force:     m.killForce,
-			Tree:      m.killTree && !m.killDocker,
-			UseDocker: m.killDocker && target.Container != nil && !target.ContainerAmbiguous,
+			Tree:      plan.Tree,
+			UseDocker: plan.UseDocker,
 			Scanner:   m.scanner,
 		}
 		m.mode = modeNormal

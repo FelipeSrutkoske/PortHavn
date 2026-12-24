@@ -554,25 +554,24 @@ func (m Model) renderFooter(sideBySide bool) string {
 }
 
 func (m Model) renderKillModal() string {
-	e := m.killTarget
-	modeText := "SIGTERM (gracioso)"
-	if m.killDocker && e.Container != nil {
-		if m.killForce {
-			modeText = "docker kill " + e.Container.Name
-		} else {
-			modeText = "docker stop " + e.Container.Name
-		}
-	} else if m.killForce {
+	plan := m.currentKillPlan()
+	e := plan.Entry
+	modeText := plan.Action
+	if plan.UseDocker && e.Container != nil {
+		modeText = fmt.Sprintf("%s %s (%s)", plan.Action, e.Container.Name, e.Container.ID)
+	} else if plan.Action == "SIGTERM" {
+		modeText = "SIGTERM (gracioso)"
+	} else if plan.Action == "SIGKILL" {
 		modeText = "SIGKILL (forçado)"
 	}
-	if !m.killDocker && m.killTree {
+	if !plan.UseDocker && plan.Tree && plan.Action != "blocked" {
 		modeText += " + filhos"
 	}
 
 	var b strings.Builder
-	b.WriteString(m.theme.coral.Bold(true).Render(fmt.Sprintf("Liberar porta %d/%s?", e.Port, strings.ToUpper(string(e.Protocol)))))
+	b.WriteString(m.theme.coral.Bold(true).Render(fmt.Sprintf("Prévia: liberar porta %d/%s?", plan.Port, strings.ToUpper(string(plan.Protocol)))))
 	b.WriteString("\n\n")
-	b.WriteString(fmt.Sprintf("Alvo:  %s\n", m.theme.bright.Render(e.DisplayName())))
+	b.WriteString(fmt.Sprintf("Alvo:  %s\n", m.theme.bright.Render(plan.DisplayName)))
 	if len(m.killOwners) > 1 {
 		b.WriteString(fmt.Sprintf("Dono:  %d/%d (use tab para alternar entre os %d donos)\n",
 			m.killOwnerIdx+1, len(m.killOwners), len(m.killOwners)))
@@ -580,35 +579,31 @@ func (m Model) renderKillModal() string {
 	if e.Description != "" {
 		b.WriteString(fmt.Sprintf("Info:  %s\n", m.theme.muted.Render(truncate(e.Description, 50))))
 	}
-	if e.Process.PID > 0 {
-		b.WriteString(fmt.Sprintf("PID:   %d\n", e.Process.PID))
+	if plan.PID > 0 {
+		b.WriteString(fmt.Sprintf("PID:   %d\n", plan.PID))
 	}
 	if e.Process.CWD != "" {
 		b.WriteString(fmt.Sprintf("Dir:   %s\n", truncate(e.Process.CWD, 52)))
 	}
 	b.WriteString(fmt.Sprintf("Ação:  %s\n", m.theme.amber.Render(modeText)))
 
-	if !m.killDocker && m.killTree {
-		if len(m.killTreeInfo.PIDs) > 1 {
-			desc := make([]string, len(m.killTreeInfo.PIDs)-1)
-			for i, p := range m.killTreeInfo.PIDs[1:] {
+	if !plan.UseDocker && plan.Tree {
+		if len(plan.Descendants) > 0 {
+			desc := make([]string, len(plan.Descendants))
+			for i, p := range plan.Descendants {
 				desc[i] = strconv.Itoa(p)
 			}
 			b.WriteString(fmt.Sprintf("Filhos: %s\n", strings.Join(desc, ", ")))
 		}
-		if m.killTreeInfo.Warning != "" {
-			b.WriteString(m.theme.amber.Render("Aviso: "+m.killTreeInfo.Warning) + "\n")
+		if plan.Warning != "" {
+			b.WriteString(m.theme.amber.Render("Aviso: "+plan.Warning) + "\n")
 		}
 	}
 
-	if e.ContainerAmbiguous {
-		names := make([]string, 0, len(e.ContainerCandidates))
-		for _, c := range e.ContainerCandidates {
-			if c != nil {
-				names = append(names, c.Name+" ("+c.ID+")")
-			}
-		}
-		b.WriteString("\n" + m.theme.coral.Render("Atenção: associação de container ambígua ("+strings.Join(names, ", ")+") — ação automática bloqueada") + "\n")
+	if plan.ContainerAmbiguous {
+		b.WriteString("\n" + m.theme.coral.Render("Atenção: "+plan.BlockedReason+" — ação automática bloqueada") + "\n")
+	} else if plan.BlockedReason != "" {
+		b.WriteString("\n" + m.theme.coral.Render("Bloqueio: "+plan.BlockedReason) + "\n")
 	}
 
 	if e.Process.IsSystem && e.Process.DangerWhy != "" {

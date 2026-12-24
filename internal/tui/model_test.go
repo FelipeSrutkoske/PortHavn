@@ -10,6 +10,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"havn/internal/model"
+	"havn/internal/ports"
 )
 
 type fakeScanner struct {
@@ -87,7 +88,7 @@ func TestModelNavigationAndViews(t *testing.T) {
 		t.Fatalf("expected modeConfirmKill, got %v", m.mode)
 	}
 	modalView := m.View()
-	if !strings.Contains(modalView, "Liberar porta 5432/TCP?") || !strings.Contains(modalView, "docker stop app-postgres") {
+	if !strings.Contains(modalView, "Prévia: liberar porta 5432/TCP?") || !strings.Contains(modalView, "docker stop app-postgres (abc123)") {
 		t.Fatalf("expected docker kill modal header, got:\n%s", modalView)
 	}
 	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'f'}})
@@ -295,5 +296,32 @@ func TestKillModalBlocksAmbiguousContainerAndCyclesExtraPIDs(t *testing.T) {
 	m = next.(Model)
 	if !strings.Contains(m.toast, "ambígua") {
 		t.Fatalf("expected ambiguity toast, got %q", m.toast)
+	}
+}
+
+func TestKillModalPreviewMatchesPlanAndShowsTreeWarning(t *testing.T) {
+	m := New(Options{})
+	m.width = 130
+	m.height = 36
+	m.loading = false
+	m.applySnapshot(sampleSnapshot())
+
+	// Select port 3000 (first entry), open preview modal, enable tree with fake descendants + warning.
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
+	m = next.(Model)
+	m.killTree = true
+	m.killTreeInfo = ports.TreeResult{
+		PIDs:      []int{1001, 1011, 1012},
+		Supported: true,
+		Warning:   "profundidade limitada",
+	}
+
+	plan := m.currentKillPlan()
+	if plan.Action != "SIGTERM" || !plan.Tree || len(plan.Descendants) != 2 {
+		t.Fatalf("unexpected kill modal plan: %+v", plan)
+	}
+	modal := m.View()
+	if !strings.Contains(modal, "1011, 1012") || !strings.Contains(modal, "profundidade limitada") {
+		t.Fatalf("expected modal preview to show descendants and warning:\n%s", modal)
 	}
 }

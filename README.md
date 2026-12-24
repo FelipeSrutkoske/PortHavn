@@ -75,7 +75,10 @@ havn ls --docker           # apenas containers Docker
 havn ls --tcp --json       # saída em JSON para scripts
 havn kill 3000             # SIGTERM com confirmação (ou docker stop)
 havn kill 3000 -9 -y       # SIGKILL sem confirmação
+havn kill 3000 --dry-run   # prévia dos alvos e dependências sem emitir sinais
 havn kill 3000 --tree -y   # encerra o processo e descendentes detectados (requer /proc no Linux)
+havn diff save             # salva referência local de portas do projeto atual
+havn diff                  # compara portas atuais (novas, ausentes e local -> todas as interfaces)
 havn free 3000 -n 5        # próximas 5 portas TCP livres
 havn wait 5432 --until open --timeout 30s
 havn wait 3000 --until free --timeout 15s
@@ -108,7 +111,7 @@ havn wait 3000 --until free --timeout 15s
 - **Kill seguro**: confirmação inline, aviso para processos críticos do sistema, revalidação do alvo antes de agir, opção de matar árvore de processos (via `/proc` em todas as threads no Linux; em plataformas sem `/proc`, como macOS, exibe aviso e atua apenas no processo principal) e verificação pós-kill da ocupação da porta (TCP e UDP).
 - **Watchlist de portas fixadas**: mostra rapidamente quais portas favoritas estão livres.
 - **Live refresh** com destaque discreto (`+`) para portas recém-abertas.
-- **Saída `--json`** nos comandos `ls`, `who`, `inspect`, `kill` e `free`.
+- **Saída `--json`** nos comandos `ls`, `who`, `inspect`, `kill` (incluindo `--dry-run`), `diff` e `free`.
 
 ## Testes
 

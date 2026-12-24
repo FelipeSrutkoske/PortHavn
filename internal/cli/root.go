@@ -89,6 +89,7 @@ func newRootCmdWithDeps(deps cliDeps) *cobra.Command {
 		newWhoCmd(deps),
 		newInspectCmd(deps),
 		newKillCmd(deps),
+		newDiffCmd(deps),
 		newFreeCmd(deps),
 		newWaitCmd(deps),
 		newWatchCmd(),
@@ -321,11 +322,12 @@ func newKillCmd(deps cliDeps) *cobra.Command {
 		flagJSON   bool
 		flagPIDs   []int
 		flagAll    bool
+		flagDryRun bool
 	)
 	cmd := &cobra.Command{
 		Use:     "kill <porta>",
 		Aliases: []string{"stop", "free-port"},
-		Short:   "Encerra o processo ou container que está ocupando uma porta",
+		Short:   "Encerra (ou simula com --dry-run) o processo ou container que está ocupando uma porta",
 		Args:    cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true
@@ -343,12 +345,29 @@ func newKillCmd(deps cliDeps) *cobra.Command {
 			defer cancel()
 
 			scanner := deps.newScanner()
-			snap, err := scanner.Scan(ctx)
+			plan, targets, err := prepareKillPlan(ctx, deps, scanner, port, proto, flagPIDs, flagForce, flagTree, flagDocker, flagDryRun)
 			if err != nil {
+				if flagJSON {
+					if jErr := printJSONTo(out, killErrorJSON{
+						Error:   err.Error(),
+						Code:    "invalid_pid_selection",
+						Port:    port,
+						Targets: targets,
+					}); jErr != nil {
+						return jErr
+					}
+				}
 				return err
 			}
-			matches := ports.FindByPort(snap.Entries, port, proto)
-			if len(matches) == 0 {
+
+			if len(plan.Targets) == 0 {
+				if flagDryRun {
+					if flagJSON {
+						return printJSONTo(out, plan)
+					}
+					fmt.Fprintf(out, "Simulação: porta %d já está livre (nenhum sinal seria enviado).\n", port)
+					return nil
+				}
 				if flagJSON {
 					return printJSONTo(out, []model.KillResult{})
 				}
@@ -356,30 +375,18 @@ func newKillCmd(deps cliDeps) *cobra.Command {
 				return nil
 			}
 
-			targets := dedupeKillTargets(expandKillOwners(matches, deps.enrichProc))
-
-			if len(flagPIDs) > 0 {
-				selected, selErr := filterTargetsByPID(targets, flagPIDs)
-				if selErr != nil {
-					if flagJSON {
-						if jErr := printJSONTo(out, killErrorJSON{
-							Error:   selErr.Error(),
-							Code:    "invalid_pid_selection",
-							Port:    port,
-							Targets: targets,
-						}); jErr != nil {
-							return jErr
-						}
-					}
-					return selErr
+			if flagDryRun {
+				if flagJSON {
+					return printJSONTo(out, plan)
 				}
-				targets = selected
+				printKillPlan(out, plan)
+				return nil
 			}
 
-			for _, t := range targets {
-				if t.ContainerAmbiguous {
+			for _, pt := range plan.Targets {
+				if pt.ContainerAmbiguous {
 					msg := fmt.Sprintf("associação de container ambígua na porta %d (%s); ação automática recusada",
-						port, formatCandidates(t.ContainerCandidates))
+						port, formatCandidates(pt.ContainerCandidates))
 					if flagJSON {
 						if jErr := printJSONTo(out, killErrorJSON{
 							Error:   msg,
@@ -407,7 +414,7 @@ func newKillCmd(deps cliDeps) *cobra.Command {
 				return fmt.Errorf("%s", msg)
 			}
 
-			if flagYes && len(targets) > 1 && len(flagPIDs) == 0 && !flagAll {
+			if flagYes && len(plan.Targets) > 1 && len(flagPIDs) == 0 && !flagAll {
 				msg := fmt.Sprintf("múltiplos donos na porta %d (%s); informe --pid, --proto ou --all",
 					port, formatTargetSummary(targets))
 				if flagJSON {
@@ -423,39 +430,20 @@ func newKillCmd(deps cliDeps) *cobra.Command {
 				return fmt.Errorf("%s", msg)
 			}
 
-			selected := targets
+			selected := plan.Targets
 			if !flagYes {
 				fmt.Fprintf(out, "Encontrado na porta %d:\n", port)
-				for i, t := range targets {
-					if len(targets) > 1 {
-						fmt.Fprintf(out, "  [%d] %s (PID %d, %s/%s)\n",
-							i+1, t.DisplayName(), t.Process.PID, strings.ToUpper(string(t.Protocol)), t.Address)
-					} else {
-						fmt.Fprintf(out, "  - %s (PID %d, %s/%s)\n",
-							t.DisplayName(), t.Process.PID, strings.ToUpper(string(t.Protocol)), t.Address)
+				for i, pt := range plan.Targets {
+					label := "-"
+					if len(plan.Targets) > 1 {
+						label = fmt.Sprintf("[%d]", i+1)
 					}
-					if t.Process.IsSystem && t.Process.DangerWhy != "" {
-						fmt.Fprintf(out, "    aviso: processo de sistema (%s)\n", t.Process.DangerWhy)
-					}
-					useDocker := (flagDocker || t.Container != nil) && t.Container != nil && !t.ContainerAmbiguous
-					if flagTree && !useDocker && t.Process.PID > 0 && deps.inspectTree != nil {
-						tree := deps.inspectTree(t.Process.PID)
-						if len(tree.PIDs) > 1 {
-							fmt.Fprintf(out, "    descendentes detectados: %s\n", formatPIDs(tree.PIDs[1:]))
-						}
-						if tree.Warning != "" {
-							fmt.Fprintf(out, "    aviso: %s\n", tree.Warning)
-						}
-					}
+					printPlanTargetLine(out, label, pt)
 				}
 
 				reader := bufio.NewReader(cmd.InOrStdin())
-				if len(targets) == 1 {
-					sig := "SIGTERM"
-					if flagForce {
-						sig = "SIGKILL"
-					}
-					fmt.Fprintf(out, "Enviar %s? [s/N]: ", sig)
+				if len(plan.Targets) == 1 {
+					fmt.Fprintf(out, "Enviar %s? [s/N]: ", plan.Targets[0].Action)
 					answer, _ := reader.ReadString('\n')
 					answer = strings.TrimSpace(strings.ToLower(answer))
 					if answer != "s" && answer != "sim" && answer != "y" && answer != "yes" {
@@ -465,7 +453,7 @@ func newKillCmd(deps cliDeps) *cobra.Command {
 				} else {
 					fmt.Fprint(out, "Selecione os alvos (ex: 1, 1,2, todos) [cancelar]: ")
 					answer, _ := reader.ReadString('\n')
-					chosen, cancelled, selErr := parseTargetSelection(answer, targets)
+					chosenIdx, cancelled, selErr := parseSelectionIndices(answer, len(plan.Targets))
 					if selErr != nil {
 						return selErr
 					}
@@ -473,25 +461,27 @@ func newKillCmd(deps cliDeps) *cobra.Command {
 						fmt.Fprintln(out, "Cancelado.")
 						return nil
 					}
-					selected = chosen
+					selected = make([]ports.KillTargetPlan, 0, len(chosenIdx))
+					for _, idx := range chosenIdx {
+						selected = append(selected, plan.Targets[idx])
+					}
 				}
 			}
 
 			results := make([]model.KillResult, 0, len(selected))
 			anyFailed := false
-			for i, t := range selected {
-				useDocker := (flagDocker || t.Container != nil) && t.Container != nil && !t.ContainerAmbiguous
-				res := deps.killEntry(ctx, t, ports.KillOptions{
+			for i, pt := range selected {
+				res := deps.killEntry(ctx, pt.Entry, ports.KillOptions{
 					Force:     flagForce,
-					Tree:      flagTree && !useDocker,
-					UseDocker: useDocker,
+					Tree:      pt.Tree,
+					UseDocker: pt.UseDocker,
 					Scanner:   scanner,
 				})
 				results = append(results, res)
 				hasLaterSameSocket := false
 				if !res.Released {
 					for _, later := range selected[i+1:] {
-						if ports.SameSocket(later, t) {
+						if ports.SameSocket(later.Entry, pt.Entry) {
 							hasLaterSameSocket = true
 							break
 						}
@@ -525,7 +515,94 @@ func newKillCmd(deps cliDeps) *cobra.Command {
 	cmd.Flags().BoolVar(&flagJSON, "json", false, "Saída em JSON")
 	cmd.Flags().IntSliceVar(&flagPIDs, "pid", nil, "Selecionar PID(s) específico(s) quando houver múltiplos donos")
 	cmd.Flags().BoolVar(&flagAll, "all", false, "Encerrar todos os donos quando houver múltiplos alvos com --yes")
+	cmd.Flags().BoolVar(&flagDryRun, "dry-run", false, "Simula o encerramento mostrando alvos e dependências sem emitir sinais")
 	return cmd
+}
+
+func prepareKillPlan(
+	ctx context.Context,
+	deps cliDeps,
+	scanner ports.Scanner,
+	port int,
+	proto model.Protocol,
+	flagPIDs []int,
+	force, tree, docker, dryRun bool,
+) (ports.KillPlan, []model.PortEntry, error) {
+	snap, err := scanner.Scan(ctx)
+	if err != nil {
+		return ports.KillPlan{}, nil, err
+	}
+	matches := ports.FindByPort(snap.Entries, port, proto)
+	targets := dedupeKillTargets(expandKillOwners(matches, deps.enrichProc))
+	if len(flagPIDs) > 0 {
+		selected, selErr := filterTargetsByPID(targets, flagPIDs)
+		if selErr != nil {
+			return ports.KillPlan{}, targets, selErr
+		}
+		targets = selected
+	}
+
+	planTargets := make([]ports.KillTargetPlan, 0, len(targets))
+	var warnings []string
+	for _, t := range targets {
+		useDocker := (docker || t.Container != nil) && t.Container != nil && !t.ContainerAmbiguous
+		pt := ports.BuildTargetPlan(t, ports.KillOptions{
+			Force:     force,
+			Tree:      tree && !useDocker,
+			UseDocker: useDocker,
+		}, deps.inspectTree)
+		if pt.Warning != "" {
+			warnings = append(warnings, pt.Warning)
+		}
+		planTargets = append(planTargets, pt)
+	}
+
+	return ports.KillPlan{
+		Port:        port,
+		Protocol:    proto,
+		DryRun:      dryRun,
+		Fingerprint: ports.ComputeKillPlanFingerprint(planTargets),
+		Targets:     planTargets,
+		Warnings:    warnings,
+	}, targets, nil
+}
+
+func printKillPlan(out io.Writer, plan ports.KillPlan) {
+	fmt.Fprintf(out, "Simulação para porta %d (nenhum sinal emitido):\n", plan.Port)
+	for i, pt := range plan.Targets {
+		label := "-"
+		if len(plan.Targets) > 1 {
+			label = fmt.Sprintf("[%d]", i+1)
+		}
+		printPlanTargetLine(out, label, pt)
+		fmt.Fprintf(out, "    ação: %s\n", pt.Action)
+		if pt.BlockedReason != "" {
+			fmt.Fprintf(out, "    bloqueio: %s\n", pt.BlockedReason)
+		}
+	}
+	fmt.Fprintf(out, "Fingerprint do plano: %s\n", plan.Fingerprint)
+}
+
+func printPlanTargetLine(out io.Writer, label string, pt ports.KillTargetPlan) {
+	if pt.Container != nil && pt.UseDocker {
+		fmt.Fprintf(out, "  %s %s (container %s, PID %d, %s/%s)\n",
+			label, pt.DisplayName, pt.Container.ID, pt.PID, strings.ToUpper(string(pt.Protocol)), pt.Address)
+	} else {
+		fmt.Fprintf(out, "  %s %s (PID %d, %s/%s)\n",
+			label, pt.DisplayName, pt.PID, strings.ToUpper(string(pt.Protocol)), pt.Address)
+	}
+	if pt.IsSystem && pt.DangerReason != "" {
+		fmt.Fprintf(out, "    aviso: processo de sistema (%s)\n", pt.DangerReason)
+	}
+	if pt.ContainerAmbiguous {
+		fmt.Fprintf(out, "    aviso: associação de container ambígua (%s)\n", formatCandidates(pt.ContainerCandidates))
+	}
+	if len(pt.Descendants) > 0 {
+		fmt.Fprintf(out, "    descendentes detectados: %s\n", formatPIDs(pt.Descendants))
+	}
+	if pt.Warning != "" && !pt.ContainerAmbiguous {
+		fmt.Fprintf(out, "    aviso: %s\n", pt.Warning)
+	}
 }
 
 func newFreeCmd(deps cliDeps) *cobra.Command {
@@ -712,28 +789,32 @@ func filterTargetsByPID(targets []model.PortEntry, pids []int) ([]model.PortEntr
 	return out, nil
 }
 
-func parseTargetSelection(raw string, targets []model.PortEntry) (selected []model.PortEntry, cancelled bool, err error) {
+func parseSelectionIndices(raw string, count int) (indices []int, cancelled bool, err error) {
 	ans := strings.TrimSpace(strings.ToLower(raw))
 	if ans == "" || ans == "n" || ans == "nao" || ans == "não" || ans == "no" || ans == "cancelar" {
 		return nil, true, nil
 	}
 	if ans == "todos" || ans == "all" || ans == "*" {
-		return targets, false, nil
+		out := make([]int, count)
+		for i := 0; i < count; i++ {
+			out[i] = i
+		}
+		return out, false, nil
 	}
 	normalized := strings.ReplaceAll(ans, ",", " ")
 	fields := strings.Fields(normalized)
 	seen := make(map[int]bool, len(fields))
-	out := make([]model.PortEntry, 0, len(fields))
+	out := make([]int, 0, len(fields))
 	for _, f := range fields {
 		idx, convErr := strconv.Atoi(f)
-		if convErr != nil || idx < 1 || idx > len(targets) {
-			return nil, false, fmt.Errorf("seleção inválida %q: informe números entre 1 e %d, ou 'todos'", f, len(targets))
+		if convErr != nil || idx < 1 || idx > count {
+			return nil, false, fmt.Errorf("seleção inválida %q: informe números entre 1 e %d, ou 'todos'", f, count)
 		}
 		if seen[idx] {
 			continue
 		}
 		seen[idx] = true
-		out = append(out, targets[idx-1])
+		out = append(out, idx-1)
 	}
 	return out, false, nil
 }
