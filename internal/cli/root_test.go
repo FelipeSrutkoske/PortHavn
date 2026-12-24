@@ -475,3 +475,159 @@ func TestReadmeInstallCommandPassesEnv(t *testing.T) {
 		t.Fatalf("README install command %q produced %q, want %q", installLine, got, want)
 	}
 }
+
+func TestListComposableFiltersSortAndUser(t *testing.T) {
+	sc := &stubScanner{
+		entries: []model.PortEntry{
+			{Port: 3000, Protocol: model.ProtoTCP, Address: "127.0.0.1", Service: "Dev Web", Category: model.CatDev, Process: model.ProcessInfo{PID: 100, Name: "node", MemoryKB: 51200, Uptime: "5m"}},
+			{Port: 3001, Protocol: model.ProtoUDP, Address: "127.0.0.1", Service: "Dev UDP", Category: model.CatDev, Process: model.ProcessInfo{PID: 101, Name: "node", MemoryKB: 10240, Uptime: "1m"}},
+			{Port: 5432, Protocol: model.ProtoTCP, Address: "0.0.0.0", Service: "PostgreSQL", Category: model.CatInfra, Process: model.ProcessInfo{PID: 200, Name: "postgres", MemoryKB: 204800, Uptime: "2h"}},
+			{Port: 22, Protocol: model.ProtoTCP, Address: "0.0.0.0", Service: "SSH", Category: model.CatSystem, Process: model.ProcessInfo{PID: 0, Unknown: true}},
+		},
+	}
+	deps := cliDeps{newScanner: func() ports.Scanner { return sc }}
+
+	// 1. Composable category + protocol (--dev --tcp) keeps only 3000/TCP.
+	var stdout bytes.Buffer
+	cmd := newRootCmdWithDeps(deps)
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"ls", "--dev", "--tcp", "--json"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("ls --dev --tcp failed: %v", err)
+	}
+	var entries []model.PortEntry
+	if err := json.Unmarshal(stdout.Bytes(), &entries); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Port != 3000 {
+		t.Fatalf("expected only port 3000/TCP, got %+v", entries)
+	}
+
+	// 2. Conflicting protocol flags, category flags, and invalid --sort must fail.
+	for _, args := range [][]string{
+		{"ls", "--tcp", "--udp"},
+		{"ls", "--dev", "--docker"},
+		{"ls", "--sort", "bogus"},
+		{"wait", "3000", "--timeout", "0s"},
+		{"watch", "--interval", "0s"},
+		{"watch", "--dev", "--docker"},
+	} {
+		cmd = newRootCmdWithDeps(deps)
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetErr(&bytes.Buffer{})
+		cmd.SetArgs(args)
+		if err := cmd.Execute(); err == nil {
+			t.Fatalf("expected error for args %v", args)
+		}
+	}
+
+	// 3. --sort mem --desc --user hides PID 0 unknown socket and sorts memory descending.
+	stdout.Reset()
+	cmd = newRootCmdWithDeps(deps)
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"ls", "--sort", "mem", "--desc", "--user", "--json"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("ls --sort mem --desc --user failed: %v", err)
+	}
+	if err := json.Unmarshal(stdout.Bytes(), &entries); err != nil {
+		t.Fatalf("invalid JSON: %v", err)
+	}
+	if len(entries) != 3 || entries[0].Port != 5432 || entries[1].Port != 3000 || entries[2].Port != 3001 {
+		t.Fatalf("expected [5432 3000 3001] sorted by mem desc without unknown, got %+v", entries)
+	}
+
+	// 4. Text output includes TIPO column with semantic labels.
+	stdout.Reset()
+	cmd = newRootCmdWithDeps(deps)
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"ls"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("ls text failed: %v", err)
+	}
+	out := stdout.String()
+	if !strings.Contains(out, "TIPO") || !strings.Contains(out, "SERVIÇO") || !strings.Contains(out, "infra") || !strings.Contains(out, "dev") {
+		t.Fatalf("expected TIPO/SERVIÇO headers and labels, got:\n%s", out)
+	}
+}
+
+func TestInspectRichTextAndJSONParity(t *testing.T) {
+	sc := &stubScanner{
+		entries: []model.PortEntry{
+			{
+				Port:        5432,
+				Protocol:    model.ProtoTCP,
+				Address:     "0.0.0.0",
+				Service:     "PostgreSQL",
+				Description: "container postgres:16 · banco relacional",
+				ProjectHint: "billing",
+				Category:    model.CatDocker,
+				Process: model.ProcessInfo{
+					PID:        2002,
+					PPID:       1,
+					ParentName: "systemd",
+					Name:       "docker-proxy",
+					User:       "root",
+					Exe:        "/usr/bin/docker-proxy",
+					CWD:        "/srv/billing",
+					Cmdline:    "/usr/bin/docker-proxy -host-port 5432",
+					MemoryKB:   16384,
+					Uptime:     "2h",
+					Children:   []int{2010, 2011},
+				},
+				Container: &model.ContainerInfo{
+					ID:      "abc123def",
+					Name:    "billing-db",
+					Image:   "postgres:16",
+					Status:  "Up 2 hours",
+					Project: "billing",
+					Service: "db",
+					Runtime: "podman",
+				},
+			},
+		},
+	}
+	deps := cliDeps{newScanner: func() ports.Scanner { return sc }}
+
+	var stdout bytes.Buffer
+	cmd := newRootCmdWithDeps(deps)
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"inspect", "5432"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("inspect failed: %v", err)
+	}
+	out := stdout.String()
+	for _, want := range []string{
+		"Porta 5432/TCP · PostgreSQL [docker]",
+		"postgres://localhost:5432",
+		"Container (podman):",
+		"billing-db",
+		"abc123def",
+		"2 (2010, 2011)",
+		"/usr/bin/docker-proxy",
+		"/srv/billing",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("inspect output missing %q:\n%s", want, out)
+		}
+	}
+
+	stdout.Reset()
+	cmd = newRootCmdWithDeps(deps)
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&bytes.Buffer{})
+	cmd.SetArgs([]string{"inspect", "5432", "--json"})
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("inspect --json failed: %v", err)
+	}
+	var got []model.PortEntry
+	if err := json.Unmarshal(stdout.Bytes(), &got); err != nil {
+		t.Fatalf("invalid inspect JSON: %v", err)
+	}
+	if len(got) != 1 || got[0].Port != 5432 || got[0].Container == nil || got[0].Container.Runtime != "podman" {
+		t.Fatalf("unexpected inspect JSON: %+v", got)
+	}
+}

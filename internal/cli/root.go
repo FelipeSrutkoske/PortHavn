@@ -64,13 +64,21 @@ func newRootCmd() *cobra.Command {
 }
 
 func newRootCmdWithDeps(deps cliDeps) *cobra.Command {
+	versionStr := Version
+	if Commit != "" && Commit != "dev" {
+		versionStr += " (" + Commit + ")"
+	}
+	if Date != "" {
+		versionStr += " " + Date
+	}
 	root := &cobra.Command{
 		Use:     "havn [porta]",
 		Short:   "Descubra, inspecione e libere portas ocupadas com uma TUI moderna",
-		Long:    "Havn resolve a dor de 'porta ocupada, parando serviço': abre uma TUI em Charmbracelet sem argumentos, ou responde direto com havn <porta> / who / ls / kill / free / wait.",
-		Version: Version,
+		Long:    "Havn resolve a dor de 'porta ocupada, parando serviço': abre uma TUI em Charmbracelet sem argumentos, ou responde direto com havn <porta> / who / ls / kill / diff / free / wait.",
+		Version: versionStr,
 		Args:    cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			cmd.SilenceUsage = true
 			if len(args) == 1 {
 				port, err := parsePort(args[0])
 				if err != nil {
@@ -108,6 +116,8 @@ func newListCmd(deps cliDeps) *cobra.Command {
 		flagSystem bool
 		flagPinned bool
 		flagJSON   bool
+		flagDesc   bool
+		flagUser   bool
 		flagSearch string
 		flagSort   string
 	)
@@ -116,6 +126,19 @@ func newListCmd(deps cliDeps) *cobra.Command {
 		Aliases: []string{"list"},
 		Short:   "Lista todas as portas em escuta",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			cmd.SilenceUsage = true
+			if flagTCP && flagUDP {
+				return fmt.Errorf("flags conflitantes: use apenas --tcp ou --udp")
+			}
+			cat, err := selectCategoryFlag(flagDev, flagDocker, flagInfra, flagSystem, flagPinned)
+			if err != nil {
+				return err
+			}
+			sortMode, err := parseSortMode(flagSort)
+			if err != nil {
+				return err
+			}
+
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			snap, err := deps.newScanner().Scan(ctx)
@@ -125,25 +148,30 @@ func newListCmd(deps cliDeps) *cobra.Command {
 			cfg := config.Load()
 			ports.ApplyPinned(snap.Entries, cfg.PinnedSet())
 
-			cat := model.CatAll
-			switch {
-			case flagDev:
-				cat = model.CatDev
-			case flagDocker:
-				cat = model.CatDocker
-			case flagInfra:
-				cat = model.CatInfra
-			case flagSystem:
-				cat = model.CatSystem
-			case flagPinned:
-				cat = model.CatPinned
-			case flagTCP:
-				cat = model.CatTCP
-			case flagUDP:
-				cat = model.CatUDP
-			}
 			entries := ports.FilterEntries(snap.Entries, cat, flagSearch)
-			ports.SortEntries(entries, parseSortMode(flagSort), false)
+			if flagTCP || flagUDP {
+				wantProto := model.ProtoTCP
+				if flagUDP {
+					wantProto = model.ProtoUDP
+				}
+				filtered := make([]model.PortEntry, 0, len(entries))
+				for _, e := range entries {
+					if e.Protocol == wantProto {
+						filtered = append(filtered, e)
+					}
+				}
+				entries = filtered
+			}
+			if flagUser {
+				onlyUser := make([]model.PortEntry, 0, len(entries))
+				for _, e := range entries {
+					if !e.Process.Unknown {
+						onlyUser = append(onlyUser, e)
+					}
+				}
+				entries = onlyUser
+			}
+			ports.SortEntries(entries, sortMode, flagDesc)
 
 			if flagJSON {
 				return printJSONTo(cmd.OutOrStdout(), entries)
@@ -153,7 +181,7 @@ func newListCmd(deps cliDeps) *cobra.Command {
 				return nil
 			}
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-			fmt.Fprintln(tw, "PORTA\tPROT\tO QUE É\tPROCESSO\tPID\tALCANCE\tMEM\tUPTIME")
+			fmt.Fprintln(tw, "PORTA\tPROT\tTIPO\tSERVIÇO\tPROCESSO\tPID\tALCANCE\tMEM\tUPTIME")
 			for _, e := range entries {
 				pid := "-"
 				if e.Process.PID > 0 {
@@ -161,14 +189,6 @@ func newListCmd(deps cliDeps) *cobra.Command {
 					if len(e.ExtraPIDs) > 0 {
 						pid += fmt.Sprintf("+%d", len(e.ExtraPIDs))
 					}
-				}
-				what := e.DisplayName()
-				if e.Container != nil && e.Service != "" && e.Service != "Docker" {
-					what = e.Container.Name + " · " + e.Service
-				} else if e.Service != "" && e.ProjectHint != "" && e.Category == model.CatDev {
-					what = e.Service + " · " + e.ProjectHint
-				} else if e.Service != "" && !e.Process.Unknown {
-					what = e.Service
 				}
 				proc := e.Process.Name
 				if proc == "" {
@@ -182,8 +202,8 @@ func newListCmd(deps cliDeps) *cobra.Command {
 				if e.Pinned {
 					pin = "★"
 				}
-				fmt.Fprintf(tw, "%s%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-					pin, e.Port, strings.ToUpper(string(e.Protocol)), what, proc, pid, e.Exposure(), model.FormatMemory(e.Process.MemoryKB), up)
+				fmt.Fprintf(tw, "%s%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+					pin, e.Port, strings.ToUpper(string(e.Protocol)), e.CategoryLabel(), e.WhatLabel(), proc, pid, e.Exposure(), model.FormatMemory(e.Process.MemoryKB), up)
 			}
 			if err := tw.Flush(); err != nil {
 				return err
@@ -197,12 +217,14 @@ func newListCmd(deps cliDeps) *cobra.Command {
 	cmd.Flags().BoolVar(&flagTCP, "tcp", false, "Mostrar apenas TCP")
 	cmd.Flags().BoolVar(&flagUDP, "udp", false, "Mostrar apenas UDP")
 	cmd.Flags().BoolVar(&flagDev, "dev", false, "Mostrar apenas portas de desenvolvimento")
-	cmd.Flags().BoolVar(&flagDocker, "docker", false, "Mostrar apenas containers Docker")
+	cmd.Flags().BoolVar(&flagDocker, "docker", false, "Mostrar apenas containers Docker/Podman")
 	cmd.Flags().BoolVar(&flagInfra, "infra", false, "Mostrar apenas bancos/cache/infraestrutura")
 	cmd.Flags().BoolVar(&flagSystem, "system", false, "Mostrar apenas portas do sistema")
 	cmd.Flags().BoolVar(&flagPinned, "pinned", false, "Mostrar apenas portas fixadas")
+	cmd.Flags().BoolVarP(&flagUser, "user", "u", false, "Ocultar portas protegidas sem PID")
 	cmd.Flags().StringVarP(&flagSearch, "search", "q", "", "Filtrar por texto")
 	cmd.Flags().StringVar(&flagSort, "sort", "relevance", "Ordenar por: relevance, port, pid, process, mem, uptime")
+	cmd.Flags().BoolVarP(&flagDesc, "desc", "r", false, "Inverter a ordem de classificação")
 	cmd.Flags().BoolVar(&flagJSON, "json", false, "Saída em JSON")
 	return cmd
 }
@@ -304,12 +326,124 @@ func newInspectCmd(deps cliDeps) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			return runWho(cmd, deps, port, proto, flagJSON)
+			return runInspect(cmd, deps, port, proto, flagJSON)
 		},
 	}
 	cmd.Flags().StringVar(&flagProto, "proto", "", "Protocolo: tcp ou udp")
 	cmd.Flags().BoolVar(&flagJSON, "json", false, "Saída em JSON")
 	return cmd
+}
+
+func runInspect(cmd *cobra.Command, deps cliDeps, port int, proto model.Protocol, asJSON bool) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	snap, err := deps.newScanner().Scan(ctx)
+	if err != nil {
+		return err
+	}
+	matches := ports.FindByPort(snap.Entries, port, proto)
+	if asJSON {
+		return printJSONTo(cmd.OutOrStdout(), matches)
+	}
+	out := cmd.OutOrStdout()
+	if len(matches) == 0 {
+		fmt.Fprintf(out, "Porta %d está livre.\n", port)
+		return nil
+	}
+	for i, e := range matches {
+		if i > 0 {
+			fmt.Fprintln(out)
+		}
+		header := fmt.Sprintf("Porta %d/%s", e.Port, strings.ToUpper(string(e.Protocol)))
+		if e.Service != "" {
+			header += " · " + e.Service
+		}
+		header += " [" + e.CategoryLabel() + "]"
+		fmt.Fprintln(out, header)
+		if e.Description != "" {
+			fmt.Fprintf(out, "  %s\n", e.Description)
+		}
+
+		fmt.Fprintln(out, "  Acesso:")
+		fmt.Fprintf(out, "    bind:    %s (%s)\n", e.Address, e.Exposure())
+		fmt.Fprintf(out, "    url:     %s\n", e.URL())
+
+		if e.Container != nil {
+			runtime := e.Container.Runtime
+			if runtime == "" {
+				runtime = "docker"
+			}
+			fmt.Fprintf(out, "  Container (%s):\n", runtime)
+			fmt.Fprintf(out, "    nome:    %s\n", emptyDash(e.Container.Name))
+			if e.Container.ID != "" {
+				fmt.Fprintf(out, "    id:      %s\n", e.Container.ID)
+			}
+			if e.Container.Image != "" {
+				fmt.Fprintf(out, "    imagem:  %s\n", e.Container.Image)
+			}
+			if e.Container.Status != "" {
+				fmt.Fprintf(out, "    status:  %s\n", e.Container.Status)
+			}
+			if e.Container.Project != "" {
+				fmt.Fprintf(out, "    compose: %s\n", e.Container.Project)
+			}
+			if e.Container.Service != "" {
+				fmt.Fprintf(out, "    serviço: %s\n", e.Container.Service)
+			}
+		} else if e.ContainerAmbiguous {
+			fmt.Fprintln(out, "  Container ambíguo:")
+			fmt.Fprintf(out, "    candidatos: %s\n", formatCandidates(e.ContainerCandidates))
+		}
+
+		if e.ProjectHint != "" || e.Process.CWD != "" {
+			fmt.Fprintln(out, "  Origem:")
+			if e.ProjectHint != "" {
+				fmt.Fprintf(out, "    projeto: %s\n", e.ProjectHint)
+			}
+			if e.Process.CWD != "" {
+				fmt.Fprintf(out, "    dir:     %s\n", e.Process.CWD)
+			}
+		}
+
+		fmt.Fprintln(out, "  Processo:")
+		if e.Process.PID > 0 {
+			fmt.Fprintf(out, "    pid:     %d\n", e.Process.PID)
+			if len(e.ExtraPIDs) > 0 {
+				fmt.Fprintf(out, "    extras:  %s\n", formatPIDs(e.ExtraPIDs))
+			}
+			fmt.Fprintf(out, "    nome:    %s\n", emptyDash(e.Process.Name))
+			if e.Process.PPID > 0 {
+				parent := strconv.Itoa(e.Process.PPID)
+				if e.Process.ParentName != "" {
+					parent += " (" + e.Process.ParentName + ")"
+				}
+				fmt.Fprintf(out, "    pai:     %s\n", parent)
+			}
+			if len(e.Process.Children) > 0 {
+				fmt.Fprintf(out, "    filhos:  %d (%s)\n", len(e.Process.Children), formatPIDs(e.Process.Children))
+			}
+			fmt.Fprintf(out, "    usuário: %s\n", emptyDash(e.Process.User))
+			fmt.Fprintf(out, "    memória: %s\n", model.FormatMemory(e.Process.MemoryKB))
+			fmt.Fprintf(out, "    uptime:  %s\n", emptyDash(e.Process.Uptime))
+			if e.Process.Exe != "" {
+				fmt.Fprintf(out, "    binário: %s\n", e.Process.Exe)
+			}
+			if e.Process.Cmdline != "" {
+				fmt.Fprintf(out, "    comando: %s\n", e.Process.Cmdline)
+			}
+		} else {
+			fmt.Fprintln(out, "    PID protegido pelo sistema (use sudo havn)")
+		}
+
+		if e.Process.DangerWhy != "" {
+			label := "aviso"
+			if e.Process.IsSystem {
+				label = "aviso de segurança"
+			}
+			fmt.Fprintf(out, "  %s: %s\n", label, e.Process.DangerWhy)
+		}
+	}
+	return nil
 }
 
 func newKillCmd(deps cliDeps) *cobra.Command {
@@ -622,6 +756,7 @@ func newFreeCmd(deps cliDeps) *cobra.Command {
 		Short: "Encontra a(s) próxima(s) porta(s) TCP livre(s)",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			cmd.SilenceUsage = true
 			start := 3000
 			if len(args) == 1 {
 				p, err := parsePort(args[0])
@@ -673,6 +808,9 @@ func newWaitCmd(deps cliDeps) *cobra.Command {
 			default:
 				return fmt.Errorf("valor inválido para --until: %q (use free ou open)", flagUntil)
 			}
+			if flagTimeout <= 0 {
+				return fmt.Errorf("timeout deve ser maior que zero")
+			}
 			ctx, cancel := context.WithTimeout(context.Background(), flagTimeout)
 			defer cancel()
 			if err := deps.waitForPort(ctx, port, untilFree, 200*time.Millisecond); err != nil {
@@ -693,32 +831,47 @@ func newWaitCmd(deps cliDeps) *cobra.Command {
 
 func newWatchCmd() *cobra.Command {
 	var (
-		flagDev    bool
-		flagDocker bool
+		flagDev      bool
+		flagDocker   bool
+		flagInfra    bool
+		flagPinned   bool
+		flagTCP      bool
+		flagUDP      bool
+		flagSystem   bool
+		flagInterval time.Duration
 	)
 	cmd := &cobra.Command{
 		Use:   "watch [porta]",
 		Short: "Abre a TUI focada em uma porta ou filtro",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			cmd.SilenceUsage = true
+			if flagInterval <= 0 {
+				return fmt.Errorf("intervalo deve ser maior que zero")
+			}
+			tab, err := selectWatchTabFlag(flagDev, flagDocker, flagInfra, flagPinned, flagTCP, flagUDP, flagSystem)
+			if err != nil {
+				return err
+			}
 			query := ""
 			if len(args) == 1 {
 				query = args[0]
 			}
-			tab := model.CatAll
-			if flagDev {
-				tab = model.CatDev
-			} else if flagDocker {
-				tab = model.CatDocker
-			}
 			return tui.Run(tui.Options{
 				InitialQuery: query,
 				InitialTab:   tab,
+				RefreshEvery: flagInterval,
 			})
 		},
 	}
 	cmd.Flags().BoolVar(&flagDev, "dev", false, "Iniciar na aba Dev")
 	cmd.Flags().BoolVar(&flagDocker, "docker", false, "Iniciar na aba Docker")
+	cmd.Flags().BoolVar(&flagInfra, "infra", false, "Iniciar na aba Infra")
+	cmd.Flags().BoolVar(&flagPinned, "pinned", false, "Iniciar na aba Fixadas")
+	cmd.Flags().BoolVar(&flagTCP, "tcp", false, "Iniciar na aba TCP")
+	cmd.Flags().BoolVar(&flagUDP, "udp", false, "Iniciar na aba UDP")
+	cmd.Flags().BoolVar(&flagSystem, "system", false, "Iniciar na aba Sistema")
+	cmd.Flags().DurationVar(&flagInterval, "interval", 2*time.Second, "Intervalo de atualização automática")
 	return cmd
 }
 
@@ -851,20 +1004,64 @@ func parseProto(s string) (model.Protocol, error) {
 	}
 }
 
-func parseSortMode(s string) model.SortMode {
+func selectCategoryFlag(dev, docker, infra, system, pinned bool) (model.Category, error) {
+	chosen := model.CatAll
+	names := make([]string, 0, 2)
+	add := func(flag bool, name string, cat model.Category) {
+		if flag {
+			names = append(names, name)
+			chosen = cat
+		}
+	}
+	add(dev, "--dev", model.CatDev)
+	add(docker, "--docker", model.CatDocker)
+	add(infra, "--infra", model.CatInfra)
+	add(system, "--system", model.CatSystem)
+	add(pinned, "--pinned", model.CatPinned)
+	if len(names) > 1 {
+		return "", fmt.Errorf("flags de categoria conflitantes: %s (escolha apenas uma)", strings.Join(names, ", "))
+	}
+	return chosen, nil
+}
+
+func selectWatchTabFlag(dev, docker, infra, pinned, tcp, udp, system bool) (model.Category, error) {
+	chosen := model.CatAll
+	names := make([]string, 0, 2)
+	add := func(flag bool, name string, cat model.Category) {
+		if flag {
+			names = append(names, name)
+			chosen = cat
+		}
+	}
+	add(dev, "--dev", model.CatDev)
+	add(docker, "--docker", model.CatDocker)
+	add(infra, "--infra", model.CatInfra)
+	add(pinned, "--pinned", model.CatPinned)
+	add(tcp, "--tcp", model.CatTCP)
+	add(udp, "--udp", model.CatUDP)
+	add(system, "--system", model.CatSystem)
+	if len(names) > 1 {
+		return "", fmt.Errorf("flags de aba conflitantes: %s (escolha apenas uma)", strings.Join(names, ", "))
+	}
+	return chosen, nil
+}
+
+func parseSortMode(s string) (model.SortMode, error) {
 	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "", "relevance", "destaque":
+		return model.SortRelevance, nil
 	case "port", "porta":
-		return model.SortPort
+		return model.SortPort, nil
 	case "pid":
-		return model.SortPID
+		return model.SortPID, nil
 	case "process", "name", "proc":
-		return model.SortProcess
+		return model.SortProcess, nil
 	case "mem", "memory":
-		return model.SortMemory
+		return model.SortMemory, nil
 	case "uptime", "time":
-		return model.SortUptime
+		return model.SortUptime, nil
 	default:
-		return model.SortRelevance
+		return model.SortRelevance, fmt.Errorf("ordenação inválida: %q (use relevance, port, pid, process, mem ou uptime)", s)
 	}
 }
 

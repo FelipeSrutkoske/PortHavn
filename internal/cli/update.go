@@ -28,6 +28,8 @@ func newUpdateCmd() *cobra.Command {
 		Aliases: []string{"self-update", "upgrade"},
 		Short:   "Verifica e atualiza o Havn para a versão mais recente",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			cmd.SilenceUsage = true
+			out := cmd.OutOrStdout()
 			repo := flagRepo
 			if repo == "" {
 				repo = os.Getenv("HAVN_REPO")
@@ -47,19 +49,19 @@ func newUpdateCmd() *cobra.Command {
 
 			cmp := updater.CompareVersions(Version, rel.TagName)
 			if cmp >= 0 && !flagForce && flagVersion == "" {
-				fmt.Printf("Você já está na versão mais recente (%s).\n", Version)
+				fmt.Fprintf(out, "Você já está na versão mais recente (%s).\n", Version)
 				return nil
 			}
 
 			if flagCheck {
 				if cmp < 0 {
-					fmt.Printf("Nova versão disponível: %s → %s\n", Version, rel.TagName)
+					fmt.Fprintf(out, "Nova versão disponível: %s → %s\n", Version, rel.TagName)
 					if rel.HTMLURL != "" {
-						fmt.Printf("Notas: %s\n", rel.HTMLURL)
+						fmt.Fprintf(out, "Notas: %s\n", rel.HTMLURL)
 					}
 					return nil
 				}
-				fmt.Printf("Versão atual (%s) está atualizada (última: %s).\n", Version, rel.TagName)
+				fmt.Fprintf(out, "Versão atual (%s) está atualizada (última: %s).\n", Version, rel.TagName)
 				return nil
 			}
 
@@ -77,24 +79,24 @@ func newUpdateCmd() *cobra.Command {
 			}
 
 			if !flagYes {
-				fmt.Printf("Atualizar havn: %s → %s\n", Version, rel.TagName)
-				fmt.Printf("Destino: %s\n", exePath)
-				fmt.Printf("Asset:   %s\n", archive.Name)
-				fmt.Print("Continuar? [s/N]: ")
-				reader := bufio.NewReader(os.Stdin)
+				fmt.Fprintf(out, "Atualizar havn: %s → %s\n", Version, rel.TagName)
+				fmt.Fprintf(out, "Destino: %s\n", exePath)
+				fmt.Fprintf(out, "Asset:   %s\n", archive.Name)
+				fmt.Fprint(out, "Continuar? [s/N]: ")
+				reader := bufio.NewReader(cmd.InOrStdin())
 				ans, _ := reader.ReadString('\n')
 				ans = strings.TrimSpace(strings.ToLower(ans))
 				if ans != "s" && ans != "sim" && ans != "y" && ans != "yes" {
-					fmt.Println("Cancelado.")
+					fmt.Fprintln(out, "Cancelado.")
 					return nil
 				}
 			}
 
-			fmt.Printf("Baixando %s...\n", archive.Name)
+			fmt.Fprintf(out, "Baixando %s...\n", archive.Name)
 			if err := client.Install(ctx, archive, checksums, exePath); err != nil {
 				return err
 			}
-			fmt.Printf("Havn atualizado para %s (%s).\n", rel.TagName, exePath)
+			fmt.Fprintf(out, "Havn atualizado para %s (%s).\n", rel.TagName, exePath)
 			return nil
 		},
 	}
