@@ -59,9 +59,9 @@ func TestCompareVersions(t *testing.T) {
 }
 
 func TestFetchAndInstallWithChecksum(t *testing.T) {
-	newBin := []byte("#!/bin/sh\necho gatewatch-v0.2.0\n")
-	archiveName := "gatewatch_0.2.0_linux_amd64.tar.gz"
-	archiveBytes := buildTestTarGz(t, "gatewatch", newBin)
+	newBin := []byte("#!/bin/sh\necho havn-v0.2.0\n")
+	archiveName := "havn_0.2.0_linux_amd64.tar.gz"
+	archiveBytes := buildTestTarGz(t, "havn", newBin)
 	sum := sha256.Sum256(archiveBytes)
 	checksumsTxt := []byte(hex.EncodeToString(sum[:]) + "  " + archiveName + "\n")
 
@@ -104,7 +104,7 @@ func TestFetchAndInstallWithChecksum(t *testing.T) {
 		t.Fatalf("FindAsset: %v", err)
 	}
 
-	dest := filepath.Join(t.TempDir(), "gatewatch")
+	dest := filepath.Join(t.TempDir(), "havn")
 	if err := os.WriteFile(dest, []byte("old-binary"), 0o755); err != nil {
 		t.Fatalf("WriteFile old: %v", err)
 	}
@@ -123,7 +123,7 @@ func TestFetchAndInstallWithChecksum(t *testing.T) {
 }
 
 func TestVerifyChecksumRejectsTampered(t *testing.T) {
-	err := VerifyChecksum("gatewatch.tar.gz", []byte("tampered"), []byte("deadbeef  gatewatch.tar.gz\n"))
+	err := VerifyChecksum("havn.tar.gz", []byte("tampered"), []byte("deadbeef  havn.tar.gz\n"))
 	if err == nil {
 		t.Fatal("expected checksum mismatch error")
 	}

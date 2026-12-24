@@ -1,8 +1,8 @@
 #!/bin/sh
 set -eu
 
-REPO="${GATEWATCH_REPO:-FelipeSrutkoske/Havn}"
-BINARY="gatewatch"
+REPO="${HAVN_REPO:-FelipeSrutkoske/Havn}"
+BINARY="havn"
 INSTALL_DIR="${INSTALL_DIR:-$HOME/.local/bin}"
 VERSION="${VERSION:-latest}"
 

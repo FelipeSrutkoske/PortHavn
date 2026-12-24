@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"gatewatch/internal/model"
+	"havn/internal/model"
 )
 
 func TestClassify(t *testing.T) {

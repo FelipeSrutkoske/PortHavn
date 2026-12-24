@@ -10,9 +10,9 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"gatewatch/internal/config"
-	"gatewatch/internal/model"
-	"gatewatch/internal/ports"
+	"havn/internal/config"
+	"havn/internal/model"
+	"havn/internal/ports"
 )
 
 type viewMode int
@@ -78,7 +78,7 @@ type freePortsMsg struct {
 	ports []int
 }
 
-// Model is the Bubble Tea state for Gatewatch.
+// Model is the Bubble Tea state for Havn.
 type Model struct {
 	theme    theme
 	scanner  ports.Scanner
@@ -120,7 +120,7 @@ type Model struct {
 	scanning bool
 }
 
-// New creates a new Gatewatch TUI model.
+// New creates a new Havn TUI model.
 func New(opts Options) Model {
 	if opts.Scanner == nil {
 		opts.Scanner = ports.NewSystemScanner()
@@ -149,7 +149,7 @@ func New(opts Options) Model {
 	}
 }
 
-// Run starts the interactive Gatewatch TUI program.
+// Run starts the interactive Havn TUI program.
 func Run(opts Options) error {
 	m := New(opts)
 	p := tea.NewProgram(m, tea.WithAltScreen())

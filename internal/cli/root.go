@@ -13,10 +13,10 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"gatewatch/internal/config"
-	"gatewatch/internal/model"
-	"gatewatch/internal/ports"
-	"gatewatch/internal/tui"
+	"havn/internal/config"
+	"havn/internal/model"
+	"havn/internal/ports"
+	"havn/internal/tui"
 )
 
 // Version, Commit, Date, and Repo can be overridden at build time via -ldflags.
@@ -27,16 +27,16 @@ var (
 	Repo    = "FelipeSrutkoske/Havn"
 )
 
-// Execute runs the Gatewatch root command.
+// Execute runs the Havn root command.
 func Execute() error {
 	return newRootCmd().Execute()
 }
 
 func newRootCmd() *cobra.Command {
 	root := &cobra.Command{
-		Use:     "gatewatch [porta]",
+		Use:     "havn [porta]",
 		Short:   "Descubra, inspecione e libere portas ocupadas com uma TUI moderna",
-		Long:    "Gatewatch resolve a dor de 'porta ocupada, parando serviço': abre uma TUI em Charmbracelet sem argumentos, ou responde direto com gatewatch <porta> / who / ls / kill / free / wait.",
+		Long:    "Havn resolve a dor de 'porta ocupada, parando serviço': abre uma TUI em Charmbracelet sem argumentos, ou responde direto com havn <porta> / who / ls / kill / free / wait.",
 		Version: Version,
 		Args:    cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {

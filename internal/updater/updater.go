@@ -37,7 +37,7 @@ type Asset struct {
 	BrowserDownloadURL string `json:"browser_download_url"`
 }
 
-// Client checks for and installs Gatewatch releases from GitHub.
+// Client checks for and installs Havn releases from GitHub.
 type Client struct {
 	APIBase    string // defaults to "https://api.github.com"
 	HTTPClient *http.Client
@@ -58,7 +58,7 @@ func NewClient(repo string) *Client {
 		Repo:       strings.Trim(repo, "/"),
 		OS:         runtime.GOOS,
 		Arch:       runtime.GOARCH,
-		BinaryName: "gatewatch",
+		BinaryName: "havn",
 	}
 }
 
@@ -223,7 +223,7 @@ func ExtractBinaryFromTarGz(archive []byte, binaryName string) ([]byte, error) {
 // ReplaceExecutable atomically writes newBinary over destPath.
 func ReplaceExecutable(destPath string, newBinary []byte) error {
 	dir := filepath.Dir(destPath)
-	tmp, err := os.CreateTemp(dir, ".gatewatch-update-*")
+	tmp, err := os.CreateTemp(dir, ".havn-update-*")
 	if err != nil {
 		return fmt.Errorf("sem permissão para atualizar em %s (tente sudo ou instale em ~/.local/bin): %w", dir, err)
 	}

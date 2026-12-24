@@ -1,4 +1,4 @@
-module gatewatch
+module havn
 
 go 1.27.0
 

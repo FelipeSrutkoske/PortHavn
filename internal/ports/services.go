@@ -3,7 +3,7 @@ package ports
 import (
 	"strings"
 
-	"gatewatch/internal/model"
+	"havn/internal/model"
 )
 
 var knownServices = map[int]string{

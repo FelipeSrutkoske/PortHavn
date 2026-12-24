@@ -1,6 +1,6 @@
 version: 2
 
-project_name: gatewatch
+project_name: havn
 
 before:
   hooks:
@@ -8,9 +8,9 @@ before:
     - go test ./...
 
 builds:
-  - id: gatewatch
-    main: ./cmd/gatewatch
-    binary: gatewatch
+  - id: havn
+    main: ./cmd/havn
+    binary: havn
     env:
       - CGO_ENABLED=0
     goos:
@@ -21,10 +21,10 @@ builds:
       - arm64
     ldflags:
       - -s -w
-      - -X gatewatch/internal/cli.Version={{.Tag}}
-      - -X gatewatch/internal/cli.Commit={{.ShortCommit}}
-      - -X gatewatch/internal/cli.Date={{.Date}}
-      - -X gatewatch/internal/cli.Repo={{.Env.GITHUB_REPOSITORY}}
+      - -X havn/internal/cli.Version={{.Tag}}
+      - -X havn/internal/cli.Commit={{.ShortCommit}}
+      - -X havn/internal/cli.Date={{.Date}}
+      - -X havn/internal/cli.Repo={{.Env.GITHUB_REPOSITORY}}
 
 archives:
   - id: default

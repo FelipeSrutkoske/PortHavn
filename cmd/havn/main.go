@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"gatewatch/internal/cli"
+	"havn/internal/cli"
 )
 
 func main() {

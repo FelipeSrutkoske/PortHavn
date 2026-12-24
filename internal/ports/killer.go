@@ -7,7 +7,7 @@ import (
 	"syscall"
 	"time"
 
-	"gatewatch/internal/model"
+	"havn/internal/model"
 )
 
 // KillOptions configures how a port owner should be terminated.
@@ -79,7 +79,7 @@ func KillEntry(ctx context.Context, entry model.PortEntry, opts KillOptions) mod
 			PID:      pid,
 			Signal:   "blocked",
 			Released: false,
-			Message:  "recusado: PID 1 (init do sistema) não pode ser encerrado pelo gatewatch",
+			Message:  "recusado: PID 1 (init do sistema) não pode ser encerrado pelo havn",
 		}
 	}
 

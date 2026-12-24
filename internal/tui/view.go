@@ -7,12 +7,12 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 
-	"gatewatch/internal/model"
+	"havn/internal/model"
 )
 
 func (m Model) View() string {
 	if m.width == 0 || m.height == 0 {
-		return "Carregando gatewatch..."
+		return "Carregando havn..."
 	}
 
 	var sections []string
@@ -71,7 +71,7 @@ func (m Model) placeOverlay(modal string) string {
 }
 
 func (m Model) renderHeader() string {
-	title := m.theme.appTitle.Render("gatewatch")
+	title := m.theme.appTitle.Render("havn")
 
 	dot := m.theme.liveDot.Render("● ao vivo")
 	if m.paused {
@@ -560,7 +560,7 @@ func (m Model) renderHelpModal() string {
 		{"q / ctrl+c", "Sair"},
 	}
 	var b strings.Builder
-	b.WriteString(m.theme.bright.Render("Atalhos do Gatewatch"))
+	b.WriteString(m.theme.bright.Render("Atalhos do Havn"))
 	b.WriteString("\n\n")
 	for _, r := range rows {
 		b.WriteString(m.theme.keyCap.Width(24).Render(r[0]) + m.theme.text.Render(r[1]) + "\n")

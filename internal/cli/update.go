@@ -11,7 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"gatewatch/internal/updater"
+	"havn/internal/updater"
 )
 
 func newUpdateCmd() *cobra.Command {
@@ -26,11 +26,11 @@ func newUpdateCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "update",
 		Aliases: []string{"self-update", "upgrade"},
-		Short:   "Verifica e atualiza o Gatewatch para a versão mais recente",
+		Short:   "Verifica e atualiza o Havn para a versão mais recente",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			repo := flagRepo
 			if repo == "" {
-				repo = os.Getenv("GATEWATCH_REPO")
+				repo = os.Getenv("HAVN_REPO")
 			}
 			if repo == "" {
 				repo = Repo
@@ -77,7 +77,7 @@ func newUpdateCmd() *cobra.Command {
 			}
 
 			if !flagYes {
-				fmt.Printf("Atualizar gatewatch: %s → %s\n", Version, rel.TagName)
+				fmt.Printf("Atualizar havn: %s → %s\n", Version, rel.TagName)
 				fmt.Printf("Destino: %s\n", exePath)
 				fmt.Printf("Asset:   %s\n", archive.Name)
 				fmt.Print("Continuar? [s/N]: ")
@@ -94,7 +94,7 @@ func newUpdateCmd() *cobra.Command {
 			if err := client.Install(ctx, archive, checksums, exePath); err != nil {
 				return err
 			}
-			fmt.Printf("Gatewatch atualizado para %s (%s).\n", rel.TagName, exePath)
+			fmt.Printf("Havn atualizado para %s (%s).\n", rel.TagName, exePath)
 			return nil
 		},
 	}

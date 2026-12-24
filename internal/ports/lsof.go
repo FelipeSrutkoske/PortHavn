@@ -4,7 +4,7 @@ import (
 	"strconv"
 	"strings"
 
-	"gatewatch/internal/model"
+	"havn/internal/model"
 )
 
 // ParseLsof parses output from `lsof -nP -iTCP -sTCP:LISTEN -iUDP`.

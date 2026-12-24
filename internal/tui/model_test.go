@@ -7,7 +7,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"gatewatch/internal/model"
+	"havn/internal/model"
 )
 
 func sampleSnapshot() model.Snapshot {
@@ -55,7 +55,7 @@ func TestModelNavigationAndViews(t *testing.T) {
 
 	// Wide view should contain both table and inspector.
 	view := m.View()
-	if !strings.Contains(view, "gatewatch") || !strings.Contains(view, "3000") || !strings.Contains(view, "app-postgres") {
+	if !strings.Contains(view, "havn") || !strings.Contains(view, "3000") || !strings.Contains(view, "app-postgres") {
 		t.Fatalf("unexpected wide view output:\n%s", view)
 	}
 
@@ -108,7 +108,7 @@ func TestModelNavigationAndViews(t *testing.T) {
 	m = next.(Model)
 	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'?'}})
 	m = next.(Model)
-	if m.mode != modeHelp || !strings.Contains(m.View(), "Atalhos do Gatewatch") {
+	if m.mode != modeHelp || !strings.Contains(m.View(), "Atalhos do Havn") {
 		t.Fatalf("expected help modal content")
 	}
 }

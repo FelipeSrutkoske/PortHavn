@@ -1,4 +1,4 @@
-# Gatewatch
+# Havn
 
 CLI e TUI em Go com **Charmbracelet** (`bubbletea` + `lipgloss`) para descobrir, inspecionar e liberar portas ocupadas sem perder tempo caçando PID no terminal.
 
@@ -19,25 +19,25 @@ INSTALL_DIR=/usr/local/bin VERSION=v0.1.0 curl -fsSL https://raw.githubuserconte
 ### Via `make install` (build local)
 
 ```bash
-make install   # instala em ~/.local/bin/gatewatch
+make install   # instala em ~/.local/bin/havn
 ```
 
 ### Via `go install`
 
 ```bash
-go install github.com/FelipeSrutkoske/Havn/cmd/gatewatch@latest
+go install github.com/FelipeSrutkoske/Havn/cmd/havn@latest
 ```
 
-## Atualização (`gatewatch update`)
+## Atualização (`havn update`)
 
 ```bash
-gatewatch update           # verifica e atualiza para a última release do GitHub (com SHA-256)
-gatewatch update --check   # apenas verifica se há nova versão
-gatewatch update -y        # atualiza sem pedir confirmação
-gatewatch update --version v0.2.0
+havn update           # verifica e atualiza para a última release do GitHub (com SHA-256)
+havn update --check   # apenas verifica se há nova versão
+havn update -y        # atualiza sem pedir confirmação
+havn update --version v0.2.0
 ```
 
-> Para apontar para outro fork/repositório: use `--repo owner/repo` ou `GATEWATCH_REPO=owner/repo`.
+> Para apontar para outro fork/repositório: use `--repo owner/repo` ou `HAVN_REPO=owner/repo`.
 
 ## Publicando uma nova release
 
@@ -53,32 +53,32 @@ git push origin v0.1.0
 ### Modo TUI (interativo)
 
 ```bash
-gatewatch
+havn
 ```
 
 Ou já focado em uma porta/categoria:
 
 ```bash
-gatewatch watch 3000
-gatewatch watch --dev
-gatewatch watch --docker
+havn watch 3000
+havn watch --dev
+havn watch --docker
 ```
 
 ### Modo CLI (direto no terminal / scripts)
 
 ```bash
-gatewatch 3000                  # atalho para `who 3000`
-gatewatch who 3000              # mostra processo, dir, cmd, memória, uptime e Docker
-gatewatch ls                    # lista todas as portas em escuta
-gatewatch ls --dev              # apenas portas/processos de desenvolvimento
-gatewatch ls --docker           # apenas containers Docker
-gatewatch ls --tcp --json       # saída em JSON para scripts
-gatewatch kill 3000             # SIGTERM com confirmação (ou docker stop)
-gatewatch kill 3000 -9 -y       # SIGKILL sem confirmação
-gatewatch kill 3000 --tree -y   # encerra o processo e os filhos
-gatewatch free 3000 -n 5        # próximas 5 portas TCP livres
-gatewatch wait 5432 --until open --timeout 30s
-gatewatch wait 3000 --until free --timeout 15s
+havn 3000                  # atalho para `who 3000`
+havn who 3000              # mostra processo, dir, cmd, memória, uptime e Docker
+havn ls                    # lista todas as portas em escuta
+havn ls --dev              # apenas portas/processos de desenvolvimento
+havn ls --docker           # apenas containers Docker
+havn ls --tcp --json       # saída em JSON para scripts
+havn kill 3000             # SIGTERM com confirmação (ou docker stop)
+havn kill 3000 -9 -y       # SIGKILL sem confirmação
+havn kill 3000 --tree -y   # encerra o processo e os filhos
+havn free 3000 -n 5        # próximas 5 portas TCP livres
+havn wait 5432 --until open --timeout 30s
+havn wait 3000 --until free --timeout 15s
 ```
 
 ## Atalhos da TUI
@@ -91,7 +91,7 @@ gatewatch wait 3000 --until free --timeout 15s
 | `enter` | Abrir painel de detalhes (em terminais estreitos; em largos fica lado a lado) |
 | `x` / `delete` | Parar processo (`SIGTERM`) ou container (`docker stop`) com confirmação |
 | `X` / `K` | Forçar encerramento (`SIGKILL` / `docker kill`) |
-| `f` | Fixar / desafixar porta na watchlist (`~/.config/gatewatch/config.json`) |
+| `f` | Fixar / desafixar porta na watchlist (`~/.config/havn/config.json`) |
 | `c` / `C` / `Y` | Copiar URL / comando / PID (`wl-copy`, `xclip`, `xsel` ou `OSC52`) |
 | `n` | Encontrar próximas portas livres |
 | `s` / `S` | Trocar campo / inverter ordenação |

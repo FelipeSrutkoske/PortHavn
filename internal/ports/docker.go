@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"gatewatch/internal/model"
+	"havn/internal/model"
 )
 
 var dockerPortRe = regexp.MustCompile(`(?:[0-9a-fA-F:\[\]\.]+:)?(\d+)(?:-\d+)?->\d+/(tcp|udp)`)

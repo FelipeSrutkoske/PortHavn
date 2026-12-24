@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"gatewatch/internal/model"
+	"havn/internal/model"
 )
 
 var ssUserRe = regexp.MustCompile(`\("([^"]+)",pid=(\d+),fd=\d+\)`)

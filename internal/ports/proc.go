@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"gatewatch/internal/model"
+	"havn/internal/model"
 )
 
 // EnrichFromProc enriches ProcessInfo using Linux /proc/<pid> files.

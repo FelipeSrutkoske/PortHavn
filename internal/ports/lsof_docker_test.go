@@ -3,7 +3,7 @@ package ports
 import (
 	"testing"
 
-	"gatewatch/internal/model"
+	"havn/internal/model"
 )
 
 func TestParseLsof(t *testing.T) {

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"gatewatch/internal/model"
+	"havn/internal/model"
 )
 
 // Scanner collects currently listening ports.
