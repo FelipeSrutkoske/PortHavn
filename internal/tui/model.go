@@ -2,11 +2,15 @@ package tui
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -23,6 +27,7 @@ const (
 	modeConfirmKill
 	modeInspectModal
 	modeFreePorts
+	modeDiff
 	modeHelp
 )
 
@@ -57,6 +62,8 @@ type Options struct {
 	InitialTab   model.Category
 	RefreshEvery time.Duration
 	Scanner      ports.Scanner
+	ConfigPath   string
+	BaselinePath string
 }
 
 type scanMsg struct {
@@ -85,6 +92,7 @@ type Model struct {
 	theme    theme
 	scanner  ports.Scanner
 	cfg      config.Config
+	cfgPath  string
 	interval time.Duration
 
 	width  int
@@ -116,8 +124,21 @@ type Model struct {
 	killTreeInfo ports.TreeResult
 	killDocker   bool
 
-	freeStart int
-	freeList  []int
+	inspectScroll int
+	helpScroll    int
+	diffScroll    int
+
+	freeStart   int
+	freeList    []int
+	freeLoading bool
+	freeCursor  int
+
+	diffBaseline    *ports.Baseline
+	diffResult      *ports.BaselineDiff
+	diffErr         string
+	diffPath        string
+	diffProject     string
+	diffProjectPath string
 
 	toast      string
 	toastLevel toastLevel
@@ -135,6 +156,22 @@ func New(opts Options) Model {
 	if opts.RefreshEvery <= 0 {
 		opts.RefreshEvery = 2 * time.Second
 	}
+	cfgPath := strings.TrimSpace(opts.ConfigPath)
+	if cfgPath == "" {
+		cfgPath = config.Path()
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		cwd = "."
+	}
+	absCwd, err := filepath.Abs(cwd)
+	if err != nil {
+		absCwd = cwd
+	}
+	diffPath := strings.TrimSpace(opts.BaselinePath)
+	if diffPath == "" {
+		diffPath = ports.BaselinePath(absCwd)
+	}
 	activeTab := 0
 	for i, t := range defaultTabs {
 		if t.cat == opts.InitialTab {
@@ -143,18 +180,22 @@ func New(opts Options) Model {
 		}
 	}
 	return Model{
-		theme:     newTheme(),
-		scanner:   opts.Scanner,
-		cfg:       config.Load(),
-		interval:  opts.RefreshEvery,
-		prevKeys:  make(map[string]bool),
-		firstRun:  true,
-		activeTab: activeTab,
-		query:     opts.InitialQuery,
-		loading:   true,
-		scanning:  true,
-		scanSeq:   1,
-		freeStart: 3000,
+		theme:           newTheme(),
+		scanner:         opts.Scanner,
+		cfg:             config.LoadFrom(cfgPath),
+		cfgPath:         cfgPath,
+		interval:        opts.RefreshEvery,
+		prevKeys:        make(map[string]bool),
+		firstRun:        true,
+		activeTab:       activeTab,
+		query:           opts.InitialQuery,
+		loading:         true,
+		scanning:        true,
+		scanSeq:         1,
+		freeStart:       3000,
+		diffPath:        diffPath,
+		diffProject:     filepath.Base(absCwd),
+		diffProjectPath: absCwd,
 	}
 }
 
@@ -242,8 +283,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.setToast(msg.result.Message, lvl), m.startScan())
 
 	case freePortsMsg:
+		m.freeLoading = false
 		m.freeStart = msg.start
 		m.freeList = msg.ports
+		m.freeCursor = 0
 		return m, nil
 
 	case clearToastMsg:
@@ -277,6 +320,10 @@ func (m *Model) applySnapshot(snap model.Snapshot) {
 	ports.ApplyPinned(entries, m.cfg.PinnedSet())
 	m.all = entries
 	m.recomputeVisible()
+	if m.mode == modeDiff && m.diffBaseline != nil {
+		d := ports.DiffBaseline(*m.diffBaseline, m.all, time.Now())
+		m.diffResult = &d
+	}
 }
 
 func (m *Model) recomputeVisible() {
@@ -287,7 +334,7 @@ func (m *Model) recomputeVisible() {
 
 	cat := defaultTabs[m.activeTab].cat
 	filtered := ports.FilterEntries(m.all, cat, m.query)
-	if m.hideSystem && cat == model.CatAll {
+	if m.hideSystem && (cat == model.CatAll || cat == model.CatTCP || cat == model.CatUDP) {
 		onlyUser := make([]model.PortEntry, 0, len(filtered))
 		for _, e := range filtered {
 			if !e.Process.Unknown {
@@ -307,6 +354,10 @@ func (m *Model) recomputeVisible() {
 				return
 			}
 		}
+		m.cursor = 0
+		m.offset = 0
+		m.clampScroll()
+		return
 	}
 	if m.cursor >= len(m.visible) {
 		m.cursor = len(m.visible) - 1
@@ -389,9 +440,22 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case modeConfirmKill:
 		return m.handleConfirmKillKey(msg)
 	case modeInspectModal:
+		step := maxInt(m.height-10, 3)
 		switch msg.String() {
-		case "esc", "enter", "q":
+		case "esc", "enter", "q", "i":
 			m.mode = modeNormal
+		case "j", "down":
+			m.inspectScroll++
+		case "k", "up":
+			if m.inspectScroll > 0 {
+				m.inspectScroll--
+			}
+		case "pgdown":
+			m.inspectScroll += step
+		case "pgup":
+			m.inspectScroll = maxInt(0, m.inspectScroll-step)
+		case "g", "home":
+			m.inspectScroll = 0
 		case "x", "delete":
 			if e, ok := m.selectedEntry(); ok {
 				m.openKillModal(e, false)
@@ -404,35 +468,122 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m.copySelected("url")
 		case "C":
 			return m.copySelected("cmd")
+		case "Y":
+			return m.copySelected("pid")
 		}
 		return m, nil
 	case modeFreePorts:
 		switch msg.String() {
-		case "esc", "q", "n", "enter":
+		case "esc", "q", "n":
 			m.mode = modeNormal
-		case "c":
-			if len(m.freeList) > 0 {
-				s := strconv.Itoa(m.freeList[0])
+		case "j", "down":
+			if m.freeCursor < len(m.freeList)-1 {
+				m.freeCursor++
+			}
+		case "k", "up":
+			if m.freeCursor > 0 {
+				m.freeCursor--
+			}
+		case "c", "enter":
+			if len(m.freeList) > 0 && m.freeCursor >= 0 && m.freeCursor < len(m.freeList) {
+				s := strconv.Itoa(m.freeList[m.freeCursor])
 				copyToClipboard(s)
 				m.mode = modeNormal
 				return m, m.setToast(fmt.Sprintf("porta livre %s copiada", s), toastSuccess)
 			}
+		case "f":
+			if len(m.freeList) > 0 && m.freeCursor >= 0 && m.freeCursor < len(m.freeList) {
+				port := m.freeList[m.freeCursor]
+				pinned := m.cfg.TogglePinned(port)
+				if err := config.SaveTo(m.cfgPath, m.cfg); err != nil {
+					return m, m.setToast(fmt.Sprintf("erro ao salvar config: %v", err), toastError)
+				}
+				ports.ApplyPinned(m.all, m.cfg.PinnedSet())
+				m.recomputeVisible()
+				if pinned {
+					return m, m.setToast(fmt.Sprintf("porta %d fixada", port), toastSuccess)
+				}
+				return m, m.setToast(fmt.Sprintf("porta %d removida das fixadas", port), toastInfo)
+			}
 		case "r":
+			m.freeLoading = true
 			return m, m.findFreePortsCmd(m.freeStart)
 		case "+":
-			return m, m.findFreePortsCmd(m.freeStart + 100)
+			m.freeLoading = true
+			return m, m.findFreePortsCmd(minInt(m.freeStart+100, 65535))
 		case "-":
 			next := m.freeStart - 100
 			if next < 1024 {
 				next = 1024
 			}
+			m.freeLoading = true
+			return m, m.findFreePortsCmd(next)
+		case "]":
+			m.freeLoading = true
+			return m, m.findFreePortsCmd(minInt(m.freeStart+1000, 65535))
+		case "[":
+			next := m.freeStart - 1000
+			if next < 1024 {
+				next = 1024
+			}
+			m.freeLoading = true
 			return m, m.findFreePortsCmd(next)
 		}
 		return m, nil
+	case modeDiff:
+		switch msg.String() {
+		case "esc", "q", "b":
+			m.mode = modeNormal
+		case "j", "down":
+			m.diffScroll++
+		case "k", "up":
+			if m.diffScroll > 0 {
+				m.diffScroll--
+			}
+		case "g", "home":
+			m.diffScroll = 0
+		case "s":
+			base := ports.BuildBaseline(m.diffProject, m.diffProjectPath, m.all, time.Now())
+			if err := ports.SaveBaselineTo(m.diffPath, base); err != nil {
+				return m, m.setToast(fmt.Sprintf("erro ao salvar referência: %v", err), toastError)
+			}
+			m.diffBaseline = &base
+			d := ports.DiffBaseline(base, m.all, time.Now())
+			m.diffResult = &d
+			m.diffErr = ""
+			m.diffScroll = 0
+			return m, m.setToast(fmt.Sprintf("referência salva (%d porta(s))", len(base.Entries)), toastSuccess)
+		case "d":
+			if m.diffBaseline == nil {
+				return m, m.setToast("nenhuma referência salva para remover", toastInfo)
+			}
+			if err := ports.DeleteBaseline(m.diffPath); err != nil {
+				return m, m.setToast(fmt.Sprintf("erro ao remover referência: %v", err), toastError)
+			}
+			m.diffBaseline = nil
+			m.diffResult = nil
+			m.diffErr = ""
+			m.diffScroll = 0
+			return m, m.setToast("referência removida", toastInfo)
+		}
+		return m, nil
 	case modeHelp:
+		step := maxInt(m.height-10, 3)
 		switch msg.String() {
 		case "esc", "q", "?", "enter":
 			m.mode = modeNormal
+		case "j", "down":
+			m.helpScroll++
+		case "k", "up":
+			if m.helpScroll > 0 {
+				m.helpScroll--
+			}
+		case "pgdown":
+			m.helpScroll += step
+		case "pgup":
+			m.helpScroll = maxInt(0, m.helpScroll-step)
+		case "g", "home":
+			m.helpScroll = 0
 		}
 		return m, nil
 	}
@@ -483,25 +634,39 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.cursor = 0
 		}
 		m.clampScroll()
+	case "ctrl+d":
+		step := maxInt(m.tableHeight()/2, 1)
+		m.cursor += step
+		if m.cursor >= len(m.visible) {
+			m.cursor = len(m.visible) - 1
+		}
+		if m.cursor < 0 {
+			m.cursor = 0
+		}
+		m.clampScroll()
+	case "ctrl+u":
+		step := maxInt(m.tableHeight()/2, 1)
+		m.cursor -= step
+		if m.cursor < 0 {
+			m.cursor = 0
+		}
+		m.clampScroll()
 	case "tab", "l", "right":
 		m.activeTab = (m.activeTab + 1) % len(defaultTabs)
-		m.cursor = 0
-		m.offset = 0
 		m.recomputeVisible()
 	case "shift+tab", "h", "left":
 		m.activeTab = (m.activeTab - 1 + len(defaultTabs)) % len(defaultTabs)
-		m.cursor = 0
-		m.offset = 0
 		m.recomputeVisible()
 	case "1", "2", "3", "4", "5", "6", "7", "8":
 		idx := int(msg.String()[0] - '1')
 		if idx >= 0 && idx < len(defaultTabs) {
 			m.activeTab = idx
-			m.cursor = 0
-			m.offset = 0
 			m.recomputeVisible()
 		}
 	case "u":
+		if defaultTabs[m.activeTab].cat == model.CatSystem {
+			return m, m.setToast("aba Sistema sempre exibe portas do sistema", toastInfo)
+		}
 		m.hideSystem = !m.hideSystem
 		m.recomputeVisible()
 		if m.hideSystem {
@@ -530,10 +695,13 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.setToast("atualização automática retomada", toastSuccess), m.startScan())
 	case "r":
 		return m, tea.Batch(m.setToast("atualizando portas...", toastInfo), m.startScan())
-	case "enter":
-		if _, ok := m.selectedEntry(); ok && m.width < wideLayoutMinWidth {
+	case "enter", "i":
+		if _, ok := m.selectedEntry(); ok {
+			m.inspectScroll = 0
 			m.mode = modeInspectModal
 		}
+	case "b":
+		m.openDiffModal()
 	case "x", "delete":
 		if e, ok := m.selectedEntry(); ok {
 			m.openKillModal(e, false)
@@ -545,7 +713,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "f":
 		if e, ok := m.selectedEntry(); ok {
 			pinned := m.cfg.TogglePinned(e.Port)
-			if err := config.Save(m.cfg); err != nil {
+			if err := config.SaveTo(m.cfgPath, m.cfg); err != nil {
 				return m, m.setToast(fmt.Sprintf("erro ao salvar config: %v", err), toastError)
 			}
 			ports.ApplyPinned(m.all, m.cfg.PinnedSet())
@@ -566,12 +734,37 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if qn, err := strconv.Atoi(strings.TrimSpace(m.query)); err == nil && qn > 0 && qn < 65500 {
 			start = qn
 		}
+		m.freeStart = start
+		m.freeList = nil
+		m.freeCursor = 0
+		m.freeLoading = true
 		m.mode = modeFreePorts
 		return m, m.findFreePortsCmd(start)
 	case "?":
+		m.helpScroll = 0
 		m.mode = modeHelp
 	}
 	return m, nil
+}
+
+func (m *Model) openDiffModal() {
+	m.diffScroll = 0
+	m.diffErr = ""
+	m.diffBaseline = nil
+	m.diffResult = nil
+	if _, err := os.Stat(m.diffPath); err == nil {
+		base, loadErr := ports.LoadBaselineFrom(m.diffPath)
+		if loadErr != nil {
+			m.diffErr = loadErr.Error()
+		} else {
+			m.diffBaseline = &base
+			d := ports.DiffBaseline(base, m.all, time.Now())
+			m.diffResult = &d
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		m.diffErr = err.Error()
+	}
+	m.mode = modeDiff
 }
 
 func (m *Model) openKillModal(e model.PortEntry, force bool) {
@@ -592,6 +785,7 @@ func (m *Model) openKillModal(e model.PortEntry, force bool) {
 		if extra.Process.Name == "" {
 			extra.Process.Name = e.Process.Name
 		}
+		ports.Classify(&extra)
 		owners = append(owners, extra)
 	}
 	m.killOwners = owners
@@ -622,27 +816,68 @@ func (m Model) handleSearchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case tea.KeyEsc:
 		m.query = ""
 		m.mode = modeNormal
+		m.cursor = 0
+		m.offset = 0
 		m.recomputeVisible()
 		return m, nil
 	case tea.KeyEnter:
 		m.mode = modeNormal
+		return m, nil
+	case tea.KeyCtrlU:
+		if m.query != "" {
+			m.query = ""
+			m.cursor = 0
+			m.offset = 0
+			m.recomputeVisible()
+		}
+		return m, nil
+	case tea.KeyCtrlW:
+		if m.query != "" {
+			runes := []rune(m.query)
+			end := len(runes)
+			for end > 0 && unicode.IsSpace(runes[end-1]) {
+				end--
+			}
+			for end > 0 && !unicode.IsSpace(runes[end-1]) {
+				end--
+			}
+			m.query = string(runes[:end])
+			m.cursor = 0
+			m.offset = 0
+			m.recomputeVisible()
+		}
+		return m, nil
+	case tea.KeyUp:
+		if m.cursor > 0 {
+			m.cursor--
+			m.clampScroll()
+		}
+		return m, nil
+	case tea.KeyDown:
+		if m.cursor < len(m.visible)-1 {
+			m.cursor++
+			m.clampScroll()
+		}
 		return m, nil
 	case tea.KeyBackspace:
 		if len(m.query) > 0 {
 			runes := []rune(m.query)
 			m.query = string(runes[:len(runes)-1])
 			m.cursor = 0
+			m.offset = 0
 			m.recomputeVisible()
 		}
 		return m, nil
 	case tea.KeyRunes:
 		m.query += string(msg.Runes)
 		m.cursor = 0
+		m.offset = 0
 		m.recomputeVisible()
 		return m, nil
 	case tea.KeySpace:
 		m.query += " "
 		m.cursor = 0
+		m.offset = 0
 		m.recomputeVisible()
 		return m, nil
 	}
@@ -650,6 +885,8 @@ func (m Model) handleSearchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) handleConfirmKillKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	plan := m.currentKillPlan()
+	blocked := plan.Action == "blocked"
 	switch msg.String() {
 	case "esc", "n", "q":
 		m.mode = modeNormal
@@ -666,27 +903,37 @@ func (m Model) handleConfirmKillKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case "f":
+		if blocked {
+			return m, nil
+		}
 		m.killForce = !m.killForce
 		return m, nil
 	case "t":
-		if !m.killDocker {
-			m.killTree = !m.killTree
-			m.killTreeInfo = ports.TreeResult{}
-			if m.killTree && m.killTarget.Process.PID > 0 {
-				m.killTreeInfo = ports.InspectTree(m.killTarget.Process.PID)
-			}
+		if blocked || m.killDocker {
+			return m, nil
+		}
+		m.killTree = !m.killTree
+		m.killTreeInfo = ports.TreeResult{}
+		if m.killTree && m.killTarget.Process.PID > 0 {
+			m.killTreeInfo = ports.InspectTree(m.killTarget.Process.PID)
 		}
 		return m, nil
 	case "d":
+		if blocked {
+			return m, nil
+		}
 		if m.killTarget.Container != nil && !m.killTarget.ContainerAmbiguous {
 			m.killDocker = !m.killDocker
 		}
 		return m, nil
 	case "y", "enter":
-		plan := m.currentKillPlan()
-		if plan.ContainerAmbiguous {
+		if blocked {
 			m.mode = modeNormal
-			return m, m.setToast("associação de container ambígua — ação automática bloqueada", toastWarning)
+			reason := plan.BlockedReason
+			if reason == "" {
+				reason = fmt.Sprintf("ação bloqueada para a porta %d", plan.Port)
+			}
+			return m, m.setToast(reason, toastWarning)
 		}
 		target := plan.Entry
 		opts := ports.KillOptions{

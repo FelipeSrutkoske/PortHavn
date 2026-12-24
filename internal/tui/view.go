@@ -5,6 +5,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/lipgloss"
 
@@ -69,6 +70,8 @@ func (m Model) View() string {
 		return m.placeOverlay(m.renderInspectModal())
 	case modeFreePorts:
 		return m.placeOverlay(m.renderFreePortsModal())
+	case modeDiff:
+		return m.placeOverlay(m.renderDiffModal())
 	case modeHelp:
 		return m.placeOverlay(m.renderHelpModal())
 	}
@@ -276,11 +279,12 @@ func (m Model) renderSearchBar() string {
 	if m.mode == modeSearch {
 		cursor = m.theme.dev.Render("▌")
 	}
+	matchCount := fmt.Sprintf("%d/%d", len(m.visible), len(m.all))
 	hint := m.theme.muted.Render("   esc limpar")
 	if m.mode == modeSearch {
-		hint = m.theme.muted.Render("   enter aplicar  esc limpar")
+		hint = m.theme.muted.Render("   enter aplicar  ctrl+u limpar  esc cancelar")
 	}
-	line := " " + m.theme.searchPrompt.Render("/") + " " + m.theme.searchBox.Render(m.query) + cursor + hint
+	line := " " + m.theme.searchPrompt.Render("/") + " " + m.theme.searchBox.Render(m.query) + cursor + "  " + m.theme.dim.Render(matchCount) + hint
 	return truncateANSI(line, m.width)
 }
 
@@ -813,6 +817,7 @@ func (m Model) renderFooter(sideBySide bool) string {
 		hint("tab", "filtro"),
 		hint("x", "parar"),
 		hint("X", "forçar"),
+		hint("b", "diff"),
 		hint("f", "fixar"),
 		hint("c", "copiar"),
 		hint("n", "livre"),
@@ -912,19 +917,27 @@ func (m Model) renderKillModal() string {
 	}
 
 	b.WriteString("\n")
-	actions := []string{
-		m.theme.keyCap.Render("enter/y") + " confirmar",
-		m.theme.keyCap.Render("f") + " força",
-	}
-	if len(m.killOwners) > 1 {
-		actions = append(actions, m.theme.keyCap.Render("tab")+" dono")
-	}
-	if e.Container != nil && !e.ContainerAmbiguous {
-		actions = append(actions, m.theme.keyCap.Render("d")+" docker")
+	var actions []string
+	if plan.Action == "blocked" {
+		if len(m.killOwners) > 1 {
+			actions = append(actions, m.theme.keyCap.Render("tab")+" dono")
+		}
+		actions = append(actions, m.theme.keyCap.Render("esc")+" fechar")
 	} else {
-		actions = append(actions, m.theme.keyCap.Render("t")+" árvore")
+		actions = append(actions,
+			m.theme.keyCap.Render("enter/y")+" confirmar",
+			m.theme.keyCap.Render("f")+" força",
+		)
+		if len(m.killOwners) > 1 {
+			actions = append(actions, m.theme.keyCap.Render("tab")+" dono")
+		}
+		if e.Container != nil && !e.ContainerAmbiguous {
+			actions = append(actions, m.theme.keyCap.Render("d")+" docker")
+		} else {
+			actions = append(actions, m.theme.keyCap.Render("t")+" árvore")
+		}
+		actions = append(actions, m.theme.keyCap.Render("esc")+" cancelar")
 	}
-	actions = append(actions, m.theme.keyCap.Render("esc")+" cancelar")
 	b.WriteString(m.theme.muted.Render(strings.Join(actions, "  ")))
 
 	return m.theme.modalDanger.Width(m.modalWidth(66)).Render(b.String())
@@ -940,43 +953,193 @@ func (m Model) renderInspectModal() string {
 	body := m.formatDetails(e, contentW)
 	maxBodyH := maxInt(m.height-8, 4)
 	lines := strings.Split(body, "\n")
-	if len(lines) > maxBodyH {
-		lines = lines[:maxBodyH]
+	scrollable := len(lines) > maxBodyH
+	scroll := m.inspectScroll
+	if maxScroll := maxInt(len(lines)-maxBodyH, 0); scroll > maxScroll {
+		scroll = maxScroll
 	}
-	out := strings.Join(lines, "\n")
-	out += "\n\n" + m.theme.muted.Render("x parar  X forçar  c URL  C cmd  esc fechar")
+	if scroll < 0 {
+		scroll = 0
+	}
+	end := minInt(scroll+maxBodyH, len(lines))
+	visibleLines := lines[scroll:end]
+
+	out := strings.Join(visibleLines, "\n")
+	footer := "x parar  X forçar  c URL  C cmd  Y PID  esc fechar"
+	if scrollable {
+		footer = "↑/↓ rolar  " + footer
+	}
+	out += "\n\n" + m.theme.muted.Render(truncateText(footer, contentW))
 	return m.theme.modalInfo.Width(w).Render(out)
 }
 
 func (m Model) renderFreePortsModal() string {
-	w := m.modalWidth(56)
+	w := m.modalWidth(58)
+	contentW := maxInt(w-4, 16)
+	pinned := m.cfg.PinnedSet()
 	var b strings.Builder
-	b.WriteString(m.theme.bright.Render(fmt.Sprintf("Próximas portas livres (a partir de %d)", m.freeStart)))
+	b.WriteString(m.theme.bright.Render(truncateText(fmt.Sprintf("Próximas portas livres (a partir de %d)", m.freeStart), contentW)))
 	b.WriteString("\n\n")
-	if len(m.freeList) == 0 {
+	switch {
+	case m.freeLoading:
 		b.WriteString(m.theme.muted.Render("Buscando..."))
-	} else {
+	case len(m.freeList) == 0:
+		b.WriteString(m.theme.muted.Render("Nenhuma porta livre encontrada nesta faixa."))
+	default:
 		for i, p := range m.freeList {
+			selected := i == m.freeCursor
 			prefix := "  "
-			if i == 0 {
+			if selected {
 				prefix = "▸ "
 			}
-			b.WriteString(m.theme.ok.Bold(i == 0).Render(fmt.Sprintf("%s%d  (http://localhost:%d)", prefix, p, p)))
+			pinMark := ""
+			if pinned[p] {
+				pinMark = " ★"
+			}
+			line := fmt.Sprintf("%s%d%s  http://localhost:%d", prefix, p, pinMark, p)
+			line = truncateText(line, contentW)
+			if selected {
+				b.WriteString(m.theme.ok.Bold(true).Render(line))
+			} else {
+				b.WriteString(m.theme.text.Render(line))
+			}
 			b.WriteByte('\n')
 		}
 	}
-	b.WriteString("\n" + m.theme.muted.Render("c copiar primeira  +/- faixa  r atualizar  esc fechar"))
+	b.WriteString("\n" + m.theme.muted.Render(truncateText("c copiar  f fixar  +/- ±100  [/] ±1000  r atualizar  esc fechar", contentW)))
 	return m.theme.modalInfo.Width(w).Render(b.String())
+}
+
+func (m Model) renderDiffModal() string {
+	w := m.modalWidth(78)
+	contentW := maxInt(w-4, 20)
+	maxBodyH := maxInt(m.height-9, 4)
+
+	title := "Comparação de portas"
+	if m.diffProject != "" {
+		title += " · " + m.diffProject
+	}
+
+	var body []string
+	switch {
+	case m.diffErr != "":
+		body = append(body, m.theme.danger.Render(wrapText("Erro ao ler referência: "+m.diffErr, contentW)))
+		body = append(body, "")
+		body = append(body, m.theme.muted.Render("Pressione s para sobrescrever com o estado atual."))
+	case m.diffBaseline == nil:
+		body = append(body, m.theme.muted.Render("Nenhuma referência salva para este projeto."))
+		body = append(body, m.theme.muted.Render("Pressione s para salvar o estado atual como referência."))
+	case m.diffResult == nil || !m.diffResult.HasChanges:
+		unchanged := 0
+		if m.diffResult != nil {
+			unchanged = m.diffResult.Unchanged
+		}
+		body = append(body, m.theme.dim.Render(fmt.Sprintf("Base salva em %s (%d portas)", m.diffBaseline.SavedAt.Format("02/01 15:04:05"), len(m.diffBaseline.Entries))))
+		body = append(body, "")
+		body = append(body, m.theme.ok.Render(fmt.Sprintf("Nenhuma alteração detectada (%d inalterada(s)).", unchanged)))
+	default:
+		diff := m.diffResult
+		body = append(body, m.theme.dim.Render(fmt.Sprintf("Base salva em %s", m.diffBaseline.SavedAt.Format("02/01 15:04:05"))))
+		if len(diff.ExposureChanges) > 0 {
+			body = append(body, "")
+			body = append(body, m.theme.inspectorSect.Render("Exposição alterada"))
+			for _, ch := range diff.ExposureChanges {
+				label := ch.Service
+				if label == "" {
+					label = ch.ContainerName
+				}
+				if label == "" {
+					label = ch.ProcessName
+				}
+				if label == "" {
+					label = "-"
+				}
+				line := fmt.Sprintf("~ %d/%s  %s -> %s  %s", ch.Port, ch.Protocol, ch.BeforeExposure, ch.AfterExposure, label)
+				style := m.theme.text
+				if ch.LocalToAll {
+					line += " (local -> rede)"
+					style = m.theme.danger
+				} else if ch.Escalated {
+					line += " (ampliada)"
+					style = m.theme.warn
+				}
+				body = append(body, style.Render(truncateText(line, contentW)))
+			}
+		}
+		if len(diff.Added) > 0 {
+			body = append(body, "")
+			body = append(body, m.theme.inspectorSect.Render("Novas"))
+			for _, e := range diff.Added {
+				label := diffEntryLabel(e.ContainerName, e.Service, e.ProcessName)
+				line := fmt.Sprintf("+ %d/%s  [%s]  %s", e.Port, e.Protocol, e.Exposure, label)
+				body = append(body, m.theme.ok.Render(truncateText(line, contentW)))
+			}
+		}
+		if len(diff.Removed) > 0 {
+			body = append(body, "")
+			body = append(body, m.theme.inspectorSect.Render("Ausentes"))
+			for _, e := range diff.Removed {
+				label := diffEntryLabel(e.ContainerName, e.Service, e.ProcessName)
+				line := fmt.Sprintf("- %d/%s  [%s]  %s", e.Port, e.Protocol, e.Exposure, label)
+				body = append(body, m.theme.muted.Render(truncateText(line, contentW)))
+			}
+		}
+		body = append(body, "")
+		body = append(body, m.theme.dim.Render(fmt.Sprintf("Inalteradas: %d", diff.Unchanged)))
+	}
+
+	scrollable := len(body) > maxBodyH
+	scroll := m.diffScroll
+	if maxScroll := maxInt(len(body)-maxBodyH, 0); scroll > maxScroll {
+		scroll = maxScroll
+	}
+	if scroll < 0 {
+		scroll = 0
+	}
+	end := minInt(scroll+maxBodyH, len(body))
+
+	var b strings.Builder
+	b.WriteString(m.theme.bright.Render(truncateText(title, contentW)))
+	b.WriteString("\n\n")
+	b.WriteString(strings.Join(body[scroll:end], "\n"))
+
+	footer := "s salvar  esc fechar"
+	if m.diffBaseline != nil {
+		footer = "s atualizar  d remover  esc fechar"
+	}
+	if scrollable {
+		footer = "↑/↓ rolar  " + footer
+	}
+	b.WriteString("\n\n" + m.theme.muted.Render(truncateText(footer, contentW)))
+	return m.theme.modalInfo.Width(w).Render(b.String())
+}
+
+func diffEntryLabel(container, service, proc string) string {
+	if container != "" {
+		if service != "" {
+			return container + " · " + service
+		}
+		return container
+	}
+	if service != "" {
+		return service
+	}
+	if proc != "" {
+		return proc
+	}
+	return "-"
 }
 
 func (m Model) renderHelpModal() string {
 	rows := [][2]string{
 		{"j / k / ↑ / ↓", "Navegar na lista"},
 		{"g / G / pgup / pgdn", "Início, fim e página"},
+		{"ctrl+d / ctrl+u", "Meia página abaixo / acima"},
 		{"tab / shift+tab / 1-8", "Alternar abas de filtro"},
 		{"/", "Buscar por porta, PID, serviço, projeto ou dir"},
 		{"u", "Ocultar / mostrar portas protegidas sem PID"},
-		{"enter", "Abrir detalhes (em terminais estreitos)"},
+		{"enter / i", "Abrir detalhes completos"},
+		{"b", "Comparar portas com a referência salva (diff)"},
 		{"x / delete", "Parar processo ou container (SIGTERM / docker stop)"},
 		{"X / K", "Forçar encerramento (SIGKILL / docker kill)"},
 		{"f", "Fixar / desafixar porta na watchlist"},
@@ -987,24 +1150,35 @@ func (m Model) renderHelpModal() string {
 		{"r", "Atualizar imediatamente"},
 		{"q / ctrl+c", "Sair"},
 	}
-	w := m.modalWidth(72)
+	w := m.modalWidth(74)
 	contentW := maxInt(w-4, 24)
 	keyW := 23
 	if contentW < 50 {
 		keyW = 16
 	}
+	maxRows := maxInt(m.height-9, 3)
+	scrollable := len(rows) > maxRows
+	scroll := m.helpScroll
+	if maxScroll := maxInt(len(rows)-maxRows, 0); scroll > maxScroll {
+		scroll = maxScroll
+	}
+	if scroll < 0 {
+		scroll = 0
+	}
+	end := minInt(scroll+maxRows, len(rows))
+
 	var b strings.Builder
 	b.WriteString(m.theme.bright.Render("Atalhos do Havn"))
 	b.WriteString("\n\n")
-	maxRows := maxInt(m.height-10, 3)
-	for i, r := range rows {
-		if i >= maxRows {
-			break
-		}
+	for _, r := range rows[scroll:end] {
 		desc := truncateText(r[1], maxInt(contentW-keyW-1, 8))
 		b.WriteString(m.theme.keyCap.Render(padRightWidth(truncateText(r[0], keyW), keyW)) + " " + m.theme.text.Render(desc) + "\n")
 	}
-	b.WriteString("\n" + m.theme.muted.Render("esc ou ? fechar"))
+	footer := "esc ou ? fechar"
+	if scrollable {
+		footer = "↑/↓ rolar  " + footer
+	}
+	b.WriteString("\n" + m.theme.muted.Render(truncateText(footer, contentW)))
 	return m.theme.modalInfo.Width(w).Render(b.String())
 }
 
@@ -1084,8 +1258,7 @@ func truncateANSI(s string, maxW int) string {
 			i++
 			continue
 		}
-		r := []rune(s[i:])[0]
-		rLen := len(string(r))
+		r, rLen := utf8.DecodeRuneInString(s[i:])
 		rw := lipgloss.Width(string(r))
 		if curW+rw > maxW {
 			break

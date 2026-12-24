@@ -3,11 +3,13 @@ package tui
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"havn/internal/model"
 	"havn/internal/ports"
@@ -323,5 +325,370 @@ func TestKillModalPreviewMatchesPlanAndShowsTreeWarning(t *testing.T) {
 	modal := m.View()
 	if !strings.Contains(modal, "1011, 1012") || !strings.Contains(modal, "profundidade limitada") {
 		t.Fatalf("expected modal preview to show descendants and warning:\n%s", modal)
+	}
+}
+
+func TestViewportGeometryInvariant(t *testing.T) {
+	tmp := t.TempDir()
+	m := New(Options{
+		ConfigPath:   filepath.Join(tmp, "config.json"),
+		BaselinePath: filepath.Join(tmp, "baseline.json"),
+	})
+	m.cfg.PinnedPorts = []int{9999}
+	m.loading = false
+	m.query = ""
+	m.applySnapshot(model.Snapshot{
+		Source:    "ss",
+		Timestamp: time.Now(),
+		Warning:   "1 porta(s) do sistema sem permissão de PID — use sudo havn para ver tudo",
+		Entries: []model.PortEntry{
+			{
+				Port:        3000,
+				Protocol:    model.ProtoTCP,
+				Address:     "127.0.0.1",
+				Service:     "Vite",
+				Description: "servidor dev Vite com HMR e descrição propositalmente longa para testar quebra de linha",
+				ProjectHint: "super-long-monorepo-frontend-workspace",
+				Category:    model.CatDev,
+				Process: model.ProcessInfo{
+					PID:      12345,
+					Name:     "node",
+					User:     "developer",
+					Exe:      "/usr/local/bin/node",
+					CWD:      "/home/developer/projects/super-long-monorepo-frontend-workspace/apps/web",
+					Cmdline:  "/usr/local/bin/node /home/developer/projects/super-long-monorepo-frontend-workspace/node_modules/.bin/vite --host 0.0.0.0 --port 3000 --strictPort",
+					MemoryKB: 256000,
+					Uptime:   "3h12m",
+					Children: []int{12346, 12347, 12348},
+				},
+			},
+			{
+				Port:        5432,
+				Protocol:    model.ProtoTCP,
+				Address:     "0.0.0.0",
+				Service:     "PostgreSQL",
+				Description: "container postgres:16-alpine · banco relacional PostgreSQL",
+				Category:    model.CatDocker,
+				Process:     model.ProcessInfo{PID: 2002, Name: "docker-proxy", MemoryKB: 12288, Uptime: "2d"},
+				ExtraPIDs:   []int{2003, 2004},
+				Container: &model.ContainerInfo{
+					ID:      "abcdef123456",
+					Name:    "production-replica-postgres-primary",
+					Image:   "postgres:16-alpine",
+					Status:  "Up 2 days (healthy)",
+					Project: "core-platform",
+					Runtime: "docker",
+				},
+			},
+			{
+				Port:     22,
+				Protocol: model.ProtoTCP,
+				Address:  "0.0.0.0",
+				Service:  "SSH",
+				Category: model.CatSystem,
+				Process:  model.ProcessInfo{PID: 0, Unknown: true, IsSystem: true, DangerWhy: "acesso remoto SSH"},
+			},
+		},
+	})
+
+	sizes := [][2]int{
+		{60, 18},
+		{80, 24},
+		{100, 28},
+		{110, 32},
+		{130, 36},
+		{180, 48},
+	}
+
+	assertBounds := func(label string, modelState Model) {
+		t.Helper()
+		view := modelState.View()
+		lines := strings.Split(view, "\n")
+		if len(lines) != modelState.height {
+			t.Errorf("%s %dx%d: got %d lines, want %d\n%s", label, modelState.width, modelState.height, len(lines), modelState.height, view)
+		}
+		for i, line := range lines {
+			if w := lipgloss.Width(line); w > modelState.width {
+				t.Errorf("%s %dx%d: line %d width %d > %d: %q", label, modelState.width, modelState.height, i+1, w, modelState.width, line)
+			}
+		}
+	}
+
+	for _, sz := range sizes {
+		m.width = sz[0]
+		m.height = sz[1]
+		m.mode = modeNormal
+		m.query = ""
+		m.clampScroll()
+		assertBounds("normal", m)
+
+		m.mode = modeSearch
+		m.query = "3000"
+		m.recomputeVisible()
+		assertBounds("search", m)
+
+		m.query = ""
+		m.recomputeVisible()
+		m.mode = modeHelp
+		assertBounds("help", m)
+
+		m.mode = modeInspectModal
+		assertBounds("inspect", m)
+
+		m.mode = modeFreePorts
+		m.freeLoading = false
+		m.freeList = []int{3001, 3002}
+		assertBounds("free", m)
+
+		m.mode = modeDiff
+		assertBounds("diff", m)
+
+		m.openKillModal(m.visible[0], false)
+		assertBounds("kill", m)
+	}
+}
+
+func TestKillModalBlockedPID0AndPID1(t *testing.T) {
+	for _, pid := range []int{0, 1} {
+		called := false
+		sc := fakeScanner{fn: func(ctx context.Context) (model.Snapshot, error) {
+			called = true
+			return model.Snapshot{}, nil
+		}}
+		m := New(Options{Scanner: sc})
+		m.width = 120
+		m.height = 32
+		m.loading = false
+		m.applySnapshot(model.Snapshot{
+			Source:    "ss",
+			Timestamp: time.Now(),
+			Entries: []model.PortEntry{
+				{Port: 22, Protocol: model.ProtoTCP, Address: "0.0.0.0", Service: "SSH", Category: model.CatSystem, Process: model.ProcessInfo{PID: pid, Name: "init", Unknown: pid == 0}},
+			},
+		})
+
+		next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
+		m = next.(Model)
+		view := m.View()
+		if strings.Contains(view, "enter/y") || strings.Contains(view, "confirmar") {
+			t.Fatalf("blocked modal for PID %d must hide confirm hint:\n%s", pid, view)
+		}
+		if strings.Contains(view, "f força") || strings.Contains(view, "t árvore") || strings.Contains(view, "d docker") {
+			t.Fatalf("blocked modal for PID %d must hide toggle hints:\n%s", pid, view)
+		}
+
+		// f / t / d must be no-ops while blocked.
+		for _, k := range []rune{'f', 't', 'd'} {
+			next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{k}})
+			m = next.(Model)
+			if m.killForce || m.killTree || m.killDocker {
+				t.Fatalf("toggle %q must be disabled while blocked (PID %d)", string(k), pid)
+			}
+		}
+
+		// Confirming must close modal with warning toast and NEVER call scanner/KillEntry.
+		next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		m = next.(Model)
+		if m.mode != modeNormal || called || m.toastLevel != toastWarning || m.toast == "" {
+			t.Fatalf("blocked confirm for PID %d failed: mode=%v called=%v level=%v toast=%q", pid, m.mode, called, m.toastLevel, m.toast)
+		}
+	}
+}
+
+func TestTabSelectionPreservationAndHideSystemAcrossTabs(t *testing.T) {
+	m := New(Options{})
+	m.width = 120
+	m.height = 32
+	m.loading = false
+	m.applySnapshot(model.Snapshot{
+		Source:    "ss",
+		Timestamp: time.Now(),
+		Entries: []model.PortEntry{
+			{Port: 3000, Protocol: model.ProtoTCP, Address: "127.0.0.1", Category: model.CatDev, Process: model.ProcessInfo{PID: 100, Name: "node"}},
+			{Port: 5432, Protocol: model.ProtoTCP, Address: "0.0.0.0", Category: model.CatDocker, Process: model.ProcessInfo{PID: 200, Name: "docker-proxy"}, Container: &model.ContainerInfo{ID: "c1", Name: "pg", Runtime: "docker"}},
+			{Port: 53, Protocol: model.ProtoUDP, Address: "127.0.0.53", Category: model.CatSystem, Process: model.ProcessInfo{PID: 0, Unknown: true}},
+			{Port: 22, Protocol: model.ProtoTCP, Address: "0.0.0.0", Category: model.CatSystem, Process: model.ProcessInfo{PID: 0, Unknown: true}},
+		},
+	})
+
+	// Move cursor to port 5432 (index 1 in Todos).
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m = next.(Model)
+	if sel, ok := m.selectedEntry(); !ok || sel.Port != 5432 {
+		t.Fatalf("expected 5432 selected, got %+v", sel)
+	}
+
+	// Switch to TCP tab (6) — 5432 is present and must remain selected.
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'6'}})
+	m = next.(Model)
+	if sel, ok := m.selectedEntry(); !ok || sel.Port != 5432 {
+		t.Fatalf("expected 5432 preserved on TCP tab, got %+v", sel)
+	}
+
+	// Press u on TCP tab — unknown port 22 must be hidden.
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'u'}})
+	m = next.(Model)
+	if len(m.visible) != 2 || m.countForTab(model.CatTCP) != 2 {
+		t.Fatalf("expected hideSystem to hide unknown TCP port 22, visible=%d count=%d", len(m.visible), m.countForTab(model.CatTCP))
+	}
+
+	// Switch to UDP tab (7) — unknown port 53 must be hidden too.
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'7'}})
+	m = next.(Model)
+	if len(m.visible) != 0 || m.countForTab(model.CatUDP) != 0 {
+		t.Fatalf("expected hideSystem to hide unknown UDP port 53, visible=%d count=%d", len(m.visible), m.countForTab(model.CatUDP))
+	}
+
+	// Switch to Sistema tab (8) — pressing u must show info toast without toggling hideSystem.
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'8'}})
+	m = next.(Model)
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'u'}})
+	m = next.(Model)
+	if !m.hideSystem || !strings.Contains(m.toast, "Sistema") {
+		t.Fatalf("expected hideSystem unchanged and info toast on Sistema tab, hide=%v toast=%q", m.hideSystem, m.toast)
+	}
+}
+
+func TestSearchCtrlUCtrlWAndArrowNavigation(t *testing.T) {
+	m := New(Options{})
+	m.width = 120
+	m.height = 30
+	m.loading = false
+	m.applySnapshot(sampleSnapshot())
+
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	m = next.(Model)
+	for _, r := range "tcp 3000" {
+		next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		m = next.(Model)
+	}
+
+	// ctrl+w removes "3000" leaving "tcp ", matching both entries.
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlW})
+	m = next.(Model)
+	if m.query != "tcp " || len(m.visible) != 2 {
+		t.Fatalf("expected ctrl+w to leave 'tcp ' with 2 matches, got query=%q len=%d", m.query, len(m.visible))
+	}
+	if !strings.Contains(m.View(), "2/2") {
+		t.Fatalf("expected live match counter in search bar:\n%s", m.View())
+	}
+
+	// Down arrow moves cursor inside search mode without leaving search mode.
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m = next.(Model)
+	if m.mode != modeSearch || m.cursor != 1 {
+		t.Fatalf("expected arrow navigation inside search mode, mode=%v cursor=%d", m.mode, m.cursor)
+	}
+
+	// ctrl+u clears query completely.
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlU})
+	m = next.(Model)
+	if m.query != "" || m.mode != modeSearch {
+		t.Fatalf("expected ctrl+u to clear query in search mode, query=%q mode=%v", m.query, m.mode)
+	}
+}
+
+func TestFreePortsModalAndPinning(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	m := New(Options{ConfigPath: cfgPath})
+	m.width = 120
+	m.height = 30
+	m.loading = false
+	m.applySnapshot(sampleSnapshot())
+
+	m.mode = modeFreePorts
+	m.freeLoading = false
+	m.freeList = nil
+	if !strings.Contains(m.View(), "Nenhuma porta livre encontrada") {
+		t.Fatalf("expected empty non-loading message:\n%s", m.View())
+	}
+
+	next, _ := m.Update(freePortsMsg{start: 3000, ports: []int{3001, 3002, 3003}})
+	m = next.(Model)
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m = next.(Model)
+	if m.freeCursor != 1 {
+		t.Fatalf("expected freeCursor=1, got %d", m.freeCursor)
+	}
+	// Pin selected free port 3002 to isolated config.
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'f'}})
+	m = next.(Model)
+	if !m.cfg.PinnedSet()[3002] || !strings.Contains(m.View(), "★") {
+		t.Fatalf("expected port 3002 pinned in modal:\n%s", m.View())
+	}
+}
+
+func TestDiffModalSaveLiveCompareAndDelete(t *testing.T) {
+	tmp := t.TempDir()
+	m := New(Options{
+		ConfigPath:   filepath.Join(tmp, "config.json"),
+		BaselinePath: filepath.Join(tmp, "baseline.json"),
+	})
+	m.width = 120
+	m.height = 32
+	m.loading = false
+	m.applySnapshot(sampleSnapshot())
+
+	// Open diff modal before saving.
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'b'}})
+	m = next.(Model)
+	if m.mode != modeDiff || !strings.Contains(m.View(), "Nenhuma referência salva") {
+		t.Fatalf("expected empty diff prompt:\n%s", m.View())
+	}
+
+	// Save current baseline with s.
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	m = next.(Model)
+	if m.diffBaseline == nil || !strings.Contains(m.View(), "Nenhuma alteração detectada") {
+		t.Fatalf("expected clean baseline after save:\n%s", m.View())
+	}
+
+	// New snapshot escalates 3000 from local -> rede and adds 5173.
+	escalated := sampleSnapshot()
+	escalated.Entries[0].Address = "0.0.0.0"
+	escalated.Entries = append(escalated.Entries, model.PortEntry{
+		Port:     5173,
+		Protocol: model.ProtoTCP,
+		Address:  "127.0.0.1",
+		Service:  "Vite",
+		Category: model.CatDev,
+		Process:  model.ProcessInfo{PID: 3003, Name: "vite"},
+	})
+	m.applySnapshot(escalated)
+	diffView := m.View()
+	if !strings.Contains(diffView, "local -> rede") || !strings.Contains(diffView, "5173") {
+		t.Fatalf("expected live escalation and added port in diff modal:\n%s", diffView)
+	}
+
+	// Delete baseline with d.
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	m = next.(Model)
+	if m.diffBaseline != nil || !strings.Contains(m.View(), "Nenhuma referência salva") {
+		t.Fatalf("expected baseline deleted:\n%s", m.View())
+	}
+}
+
+func TestInspectModalScrollAndClosedEntryFallback(t *testing.T) {
+	m := New(Options{})
+	m.width = 80
+	m.height = 18
+	m.loading = false
+	m.applySnapshot(sampleSnapshot())
+
+	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'i'}})
+	m = next.(Model)
+	if m.mode != modeInspectModal || m.inspectScroll != 0 {
+		t.Fatalf("expected modeInspectModal with scroll 0, mode=%v scroll=%d", m.mode, m.inspectScroll)
+	}
+	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	m = next.(Model)
+	if m.inspectScroll != 1 {
+		t.Fatalf("expected inspectScroll=1, got %d", m.inspectScroll)
+	}
+
+	// If entries disappear during refresh, modal renders fallback safely.
+	m.applySnapshot(model.Snapshot{Source: "ss", Timestamp: time.Now()})
+	if !strings.Contains(m.View(), "Porta encerrada.") {
+		t.Fatalf("expected safe closed-entry fallback:\n%s", m.View())
 	}
 }

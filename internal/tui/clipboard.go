@@ -1,16 +1,20 @@
 package tui
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 )
 
-// copyToClipboard tries native clipboard tools first, then falls back to OSC52.
+// copyToClipboard tries native clipboard tools first (with a short timeout),
+// then falls back to OSC 52.
 func copyToClipboard(text string) string {
 	candidates := [][]string{
+		{"pbcopy"},
 		{"wl-copy"},
 		{"xclip", "-selection", "clipboard"},
 		{"xsel", "--clipboard", "--input"},
@@ -20,9 +24,12 @@ func copyToClipboard(text string) string {
 		if err != nil {
 			continue
 		}
-		cmd := exec.Command(path, c[1:]...)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		cmd := exec.CommandContext(ctx, path, c[1:]...)
 		cmd.Stdin = strings.NewReader(text)
-		if err := cmd.Run(); err == nil {
+		err = cmd.Run()
+		cancel()
+		if err == nil {
 			return c[0]
 		}
 	}
