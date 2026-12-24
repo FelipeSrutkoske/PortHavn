@@ -3,7 +3,10 @@ package ports
 import (
 	"context"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -72,15 +75,22 @@ func RevalidateTarget(ctx context.Context, scanner Scanner, target model.PortEnt
 			return fmt.Errorf("associação de container na porta %d é ambígua; ação automática bloqueada", target.Port)
 		}
 		wantID := containerIdentity(target.Container)
+		matchedContainer := false
 		for _, e := range matching {
 			if e.ContainerAmbiguous {
 				return fmt.Errorf("associação de container na porta %d tornou-se ambígua; selecione novamente", target.Port)
 			}
 			if e.Container != nil && containerIdentity(e.Container) == wantID {
-				return nil
+				matchedContainer = true
+				break
 			}
 		}
-		return fmt.Errorf("container da porta %d mudou desde a seleção; atualize e selecione novamente", target.Port)
+		if !matchedContainer {
+			return fmt.Errorf("container da porta %d mudou desde a seleção; atualize e selecione novamente", target.Port)
+		}
+		if useDocker {
+			return nil
+		}
 	}
 
 	if target.Process.PID <= 0 {
@@ -91,7 +101,7 @@ func RevalidateTarget(ctx context.Context, scanner Scanner, target model.PortEnt
 		if !containsPID(e.AllPIDs(), target.Process.PID) {
 			continue
 		}
-		if e.Container != nil || e.ContainerAmbiguous {
+		if target.Container == nil && (e.Container != nil || e.ContainerAmbiguous) {
 			return fmt.Errorf("porta %d passou a estar associada a um container; selecione novamente", target.Port)
 		}
 		if e.Process.PID == target.Process.PID {
@@ -99,6 +109,19 @@ func RevalidateTarget(ctx context.Context, scanner Scanner, target model.PortEnt
 				return fmt.Errorf("processo PID %d mudou desde a seleção (reuso de PID detectado); selecione novamente", target.Process.PID)
 			}
 			if target.Process.StartID == "" && target.Process.StartTime > 0 && e.Process.StartTime != target.Process.StartTime {
+				return fmt.Errorf("processo PID %d mudou desde a seleção (início alterado); selecione novamente", target.Process.PID)
+			}
+			return nil
+		}
+		// Secondary owner (ExtraPIDs): Scan only enriches the primary PID, so verify identity via /proc directly.
+		if target.Process.StartID != "" {
+			curStartID, statErr := readProcStartID(target.Process.PID)
+			if statErr != nil || curStartID != target.Process.StartID {
+				return fmt.Errorf("processo PID %d mudou desde a seleção (reuso de PID detectado); selecione novamente", target.Process.PID)
+			}
+		} else if target.Process.StartTime > 0 {
+			info, statErr := os.Stat(filepath.Join(procRoot, strconv.Itoa(target.Process.PID)))
+			if statErr != nil || info.ModTime().Unix() != target.Process.StartTime {
 				return fmt.Errorf("processo PID %d mudou desde a seleção (início alterado); selecione novamente", target.Process.PID)
 			}
 		}

@@ -586,10 +586,12 @@ func (m *Model) openKillModal(e model.PortEntry, force bool) {
 		extra := e
 		extra.ExtraPIDs = nil
 		extra.Process = model.ProcessInfo{
-			PID:  extraPID,
-			Name: e.Process.Name,
+			PID: extraPID,
 		}
 		ports.EnrichFromProc(&extra.Process)
+		if extra.Process.Name == "" {
+			extra.Process.Name = e.Process.Name
+		}
 		owners = append(owners, extra)
 	}
 	m.killOwners = owners

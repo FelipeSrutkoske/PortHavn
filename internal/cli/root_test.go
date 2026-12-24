@@ -190,6 +190,58 @@ func TestKillJSONPreservesFailureExitCode(t *testing.T) {
 	}
 }
 
+func TestKillJSONPartialFailureDifferentSockets(t *testing.T) {
+	cases := []struct {
+		name    string
+		entries []model.PortEntry
+	}{
+		{
+			name: "different_protocols",
+			entries: []model.PortEntry{
+				{Port: 3000, Protocol: model.ProtoTCP, Address: "127.0.0.1", Process: model.ProcessInfo{PID: 101, Name: "tcp-svc"}},
+				{Port: 3000, Protocol: model.ProtoUDP, Address: "127.0.0.1", Process: model.ProcessInfo{PID: 102, Name: "udp-svc"}},
+			},
+		},
+		{
+			name: "different_addresses",
+			entries: []model.PortEntry{
+				{Port: 3000, Protocol: model.ProtoTCP, Address: "127.0.0.1", Process: model.ProcessInfo{PID: 101, Name: "svc-a"}},
+				{Port: 3000, Protocol: model.ProtoTCP, Address: "127.0.0.2", Process: model.ProcessInfo{PID: 102, Name: "svc-b"}},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sc := &stubScanner{entries: tc.entries}
+			deps := cliDeps{
+				newScanner: func() ports.Scanner { return sc },
+				killEntry: func(ctx context.Context, entry model.PortEntry, opts ports.KillOptions) model.KillResult {
+					if entry.Process.PID == 101 {
+						return model.KillResult{Port: 3000, PID: 101, Signal: "SIGTERM", Released: false, State: "listening", Message: "ainda ocupada"}
+					}
+					return model.KillResult{Port: 3000, PID: 102, Signal: "SIGTERM", Released: true, State: "free", Message: "liberada"}
+				},
+			}
+			var stdout bytes.Buffer
+			cmd := newRootCmdWithDeps(deps)
+			cmd.SetOut(&stdout)
+			cmd.SetErr(&bytes.Buffer{})
+			cmd.SetArgs([]string{"kill", "3000", "--all", "--yes", "--json"})
+			if err := cmd.Execute(); err == nil {
+				t.Fatalf("expected non-nil error when first distinct socket remained listening")
+			}
+			var results []model.KillResult
+			if jErr := json.Unmarshal(stdout.Bytes(), &results); jErr != nil {
+				t.Fatalf("expected valid JSON output, got %q (err=%v)", stdout.String(), jErr)
+			}
+			if len(results) != 2 || results[0].Released || !results[1].Released {
+				t.Fatalf("unexpected results: %+v", results)
+			}
+		})
+	}
+}
+
 func TestKillBlocksAmbiguousContainer(t *testing.T) {
 	sc := &stubScanner{
 		entries: []model.PortEntry{

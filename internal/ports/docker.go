@@ -182,6 +182,11 @@ func isWildcardAddr(norm string) bool {
 	return norm == "*" || norm == "0.0.0.0" || norm == "::" || norm == ""
 }
 
+// SameSocket reports whether two entries represent the same listening socket (protocol, port, normalized address).
+func SameSocket(a, b model.PortEntry) bool {
+	return a.Protocol == b.Protocol && a.Port == b.Port && normalizeHostAddr(a.Address) == normalizeHostAddr(b.Address)
+}
+
 func addressesOverlap(a, b string) bool {
 	na := normalizeHostAddr(a)
 	nb := normalizeHostAddr(b)

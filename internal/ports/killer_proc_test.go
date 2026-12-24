@@ -295,3 +295,100 @@ func TestReadProcStartIDHandlesParensInComm(t *testing.T) {
 		t.Fatalf("expected starttime 987654, got %q err=%v", got, err)
 	}
 }
+
+func TestRevalidateTargetExtraPIDReuseAndDockerDisabled(t *testing.T) {
+	origProc := procRoot
+	origKill := killSignal
+	t.Cleanup(func() {
+		procRoot = origProc
+		killSignal = origKill
+	})
+
+	fakeProc := t.TempDir()
+	procRoot = fakeProc
+	writeStat := func(pid int, startID string) {
+		dir := filepath.Join(fakeProc, strconv.Itoa(pid))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		fields := []string{"S", "1", strconv.Itoa(pid), strconv.Itoa(pid), "0", "-1", "0", "0", "0", "0", "0", "0", "0", "0", "0", "20", "0", "1", "0", startID, "0"}
+		stat := strconv.Itoa(pid) + " (node) " + strings.Join(fields, " ") + "\n"
+		if err := os.WriteFile(filepath.Join(dir, "stat"), []byte(stat), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	var killed []int
+	killSignal = func(pid int, sig syscall.Signal) error {
+		killed = append(killed, pid)
+		return nil
+	}
+
+	// Parse the two-owner ss line (9001 primary, 9002 extra).
+	ssLine := `tcp   LISTEN 0      511                0.0.0.0:3000         0.0.0.0:*    users:(("node",pid=9001,fd=21),("node",pid=9002,fd=22))`
+	parsed := ParseSS(ssLine)
+	if len(parsed) != 1 || parsed[0].Process.PID != 9001 || len(parsed[0].ExtraPIDs) != 1 || parsed[0].ExtraPIDs[0] != 9002 {
+		t.Fatalf("unexpected parsed ss line: %+v", parsed)
+	}
+	parsed[0].Process.StartID = "1001"
+
+	// (a) Secondary owner PID 9002 reused with different starttime while 9001 stays primary -> abort.
+	writeStat(9002, "9999")
+	sc := mockScanner{fn: func(ctx context.Context) (model.Snapshot, error) {
+		return model.Snapshot{Entries: parsed}, nil
+	}}
+	extraTarget := parsed[0]
+	extraTarget.ExtraPIDs = nil
+	extraTarget.Process = model.ProcessInfo{PID: 9002, Name: "node", StartID: "2002"}
+	res := KillEntry(context.Background(), extraTarget, KillOptions{Scanner: sc, VerifyTimeout: 50 * time.Millisecond})
+	if !res.Changed || res.Released || len(killed) != 0 {
+		t.Fatalf("expected abort when secondary ExtraPID was reused, got %+v killed=%v", res, killed)
+	}
+
+	// Matching ExtraPID starttime exercises real KillEntry against the 2-owner ss line.
+	writeStat(9002, "2002")
+	calls := 0
+	scFree := mockScanner{fn: func(ctx context.Context) (model.Snapshot, error) {
+		calls++
+		if calls == 1 {
+			return model.Snapshot{Entries: parsed}, nil
+		}
+		// 9001 still holds the socket after killing 9002 -> occupied.
+		still := parsed[0]
+		still.ExtraPIDs = nil
+		return model.Snapshot{Entries: []model.PortEntry{still}}, nil
+	}}
+	res = KillEntry(context.Background(), extraTarget, KillOptions{Scanner: scFree, VerifyTimeout: 50 * time.Millisecond})
+	if res.Changed || res.Released || res.State != string(PortListening) || len(killed) != 1 || killed[0] != 9002 {
+		t.Fatalf("expected KillEntry to signal 9002 and report socket still occupied by 9001, got %+v killed=%v", res, killed)
+	}
+
+	// (b) UseDocker=false with Container != nil must still revalidate PID and StartID.
+	killed = nil
+	dkProcTarget := model.PortEntry{
+		Port:      5432,
+		Protocol:  model.ProtoTCP,
+		Address:   "0.0.0.0",
+		Process:   model.ProcessInfo{PID: 3001, Name: "docker-proxy", StartID: "555"},
+		Container: &model.ContainerInfo{ID: "same-id", Name: "app-db", Runtime: "docker"},
+	}
+	scSameContainerNewPID := mockScanner{fn: func(ctx context.Context) (model.Snapshot, error) {
+		return model.Snapshot{Entries: []model.PortEntry{
+			{
+				Port:      5432,
+				Protocol:  model.ProtoTCP,
+				Address:   "0.0.0.0",
+				Process:   model.ProcessInfo{PID: 3001, Name: "docker-proxy", StartID: "777"},
+				Container: &model.ContainerInfo{ID: "same-id", Name: "app-db", Runtime: "docker"},
+			},
+		}}, nil
+	}}
+	res = KillEntry(context.Background(), dkProcTarget, KillOptions{
+		UseDocker:     false,
+		Scanner:       scSameContainerNewPID,
+		VerifyTimeout: 50 * time.Millisecond,
+	})
+	if !res.Changed || res.Released || len(killed) != 0 {
+		t.Fatalf("expected abort when UseDocker=false and StartID changed despite matching container ID, got %+v killed=%v", res, killed)
+	}
+}

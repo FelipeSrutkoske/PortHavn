@@ -488,9 +488,18 @@ func newKillCmd(deps cliDeps) *cobra.Command {
 					Scanner:   scanner,
 				})
 				results = append(results, res)
+				hasLaterSameSocket := false
+				if !res.Released {
+					for _, later := range selected[i+1:] {
+						if ports.SameSocket(later, t) {
+							hasLaterSameSocket = true
+							break
+						}
+					}
+				}
 				if res.Error != "" || res.Changed || res.State == "blocked" || res.State == "indeterminate" {
 					anyFailed = true
-				} else if !res.Released && i == len(selected)-1 {
+				} else if !res.Released && !hasLaterSameSocket {
 					anyFailed = true
 				}
 				if !flagJSON {
@@ -643,11 +652,13 @@ func expandKillOwners(entries []model.PortEntry, enrich func(*model.ProcessInfo)
 			extra := e
 			extra.ExtraPIDs = nil
 			extra.Process = model.ProcessInfo{
-				PID:  extraPID,
-				Name: e.Process.Name,
+				PID: extraPID,
 			}
 			if enrich != nil {
 				enrich(&extra.Process)
+			}
+			if extra.Process.Name == "" {
+				extra.Process.Name = e.Process.Name
 			}
 			out = append(out, extra)
 		}
