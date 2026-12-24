@@ -1,0 +1,97 @@
+package config
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"sort"
+)
+
+// Config persists lightweight user preferences such as pinned ports.
+type Config struct {
+	PinnedPorts []int `json:"pinned_ports"`
+}
+
+// Path returns the default config file path.
+func Path() string {
+	if dir, err := os.UserConfigDir(); err == nil && dir != "" {
+		return filepath.Join(dir, "gatewatch", "config.json")
+	}
+	return filepath.Join(os.TempDir(), "gatewatch-config.json")
+}
+
+// Load reads config from disk, returning an empty config if missing.
+func Load() Config {
+	return LoadFrom(Path())
+}
+
+// LoadFrom reads config from a specific path.
+func LoadFrom(path string) Config {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Config{}
+	}
+	var cfg Config
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return Config{}
+	}
+	cfg.PinnedPorts = normalizePorts(cfg.PinnedPorts)
+	return cfg
+}
+
+// Save writes config to the default path.
+func Save(cfg Config) error {
+	return SaveTo(Path(), cfg)
+}
+
+// SaveTo writes config to a specific path.
+func SaveTo(path string, cfg Config) error {
+	cfg.PinnedPorts = normalizePorts(cfg.PinnedPorts)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(data, '\n'), 0o644)
+}
+
+// PinnedSet returns a lookup map of pinned ports.
+func (c Config) PinnedSet() map[int]bool {
+	set := make(map[int]bool, len(c.PinnedPorts))
+	for _, p := range c.PinnedPorts {
+		set[p] = true
+	}
+	return set
+}
+
+// TogglePinned adds or removes a port from PinnedPorts and returns true if now pinned.
+func (c *Config) TogglePinned(port int) bool {
+	if port <= 0 || port > 65535 {
+		return false
+	}
+	for i, p := range c.PinnedPorts {
+		if p == port {
+			c.PinnedPorts = append(c.PinnedPorts[:i], c.PinnedPorts[i+1:]...)
+			return false
+		}
+	}
+	c.PinnedPorts = append(c.PinnedPorts, port)
+	c.PinnedPorts = normalizePorts(c.PinnedPorts)
+	return true
+}
+
+func normalizePorts(ports []int) []int {
+	seen := make(map[int]bool, len(ports))
+	out := make([]int, 0, len(ports))
+	for _, p := range ports {
+		if p <= 0 || p > 65535 || seen[p] {
+			continue
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	sort.Ints(out)
+	return out
+}
