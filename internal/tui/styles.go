@@ -2,42 +2,43 @@ package tui
 
 import "github.com/charmbracelet/lipgloss"
 
-// Nordic Fjord / Harbor palette inspired by Nord.
+// Restrained Harbor / Slate adaptive palette (supports dark and light terminals).
 var (
-	colorBgSubtle   = lipgloss.Color("#1E222A")
-	colorSurface    = lipgloss.Color("#2E3440")
-	colorBorder     = lipgloss.Color("#3B4252")
-	colorBorderHi   = lipgloss.Color("#88C0D0")
-	colorFrost      = lipgloss.Color("#ECEFF4")
-	colorText       = lipgloss.Color("#D8DEE9")
-	colorMuted      = lipgloss.Color("#7B88A1")
-	colorDim        = lipgloss.Color("#566074")
-	colorFjord      = lipgloss.Color("#88C0D0") // dev / ports / primary accent
-	colorDeepFjord  = lipgloss.Color("#81A1C1") // secondary blue
-	colorAurora     = lipgloss.Color("#A3BE8C") // live / free / infra / new
-	colorAmber      = lipgloss.Color("#EBCB8B") // docker / pinned / warning
-	colorCoral      = lipgloss.Color("#BF616A") // danger / sigkill / error
+	colorInk      = lipgloss.AdaptiveColor{Light: "#1F2328", Dark: "#E5E9F0"}
+	colorSubtle   = lipgloss.AdaptiveColor{Light: "#57606A", Dark: "#9AA5B8"}
+	colorDim      = lipgloss.AdaptiveColor{Light: "#8C959F", Dark: "#5C677B"}
+	colorBorder   = lipgloss.AdaptiveColor{Light: "#D0D7DE", Dark: "#3B4252"}
+	colorBorderHi = lipgloss.AdaptiveColor{Light: "#4B7095", Dark: "#6C8EAD"}
+	colorSelBg    = lipgloss.AdaptiveColor{Light: "#E6EEF8", Dark: "#2B3340"}
+	colorSelFg    = lipgloss.AdaptiveColor{Light: "#0F172A", Dark: "#F8FAFC"}
+	colorDev      = lipgloss.AdaptiveColor{Light: "#2B6CB0", Dark: "#7AA2C7"}
+	colorDocker   = lipgloss.AdaptiveColor{Light: "#B45309", Dark: "#D8B26E"}
+	colorInfra    = lipgloss.AdaptiveColor{Light: "#0F766E", Dark: "#7FA8A3"}
+	colorOk       = lipgloss.AdaptiveColor{Light: "#2E7D32", Dark: "#8FBC8F"}
+	colorWarn     = lipgloss.AdaptiveColor{Light: "#B45309", Dark: "#D8B26E"}
+	colorDanger   = lipgloss.AdaptiveColor{Light: "#C53030", Dark: "#D06A72"}
 )
 
 type theme struct {
 	brand          lipgloss.Style
-	brandSub       lipgloss.Style
 	muted          lipgloss.Style
 	dim            lipgloss.Style
 	text           lipgloss.Style
 	bright         lipgloss.Style
-	fjord          lipgloss.Style
-	blue           lipgloss.Style
-	aurora         lipgloss.Style
-	amber          lipgloss.Style
-	coral          lipgloss.Style
+	dev            lipgloss.Style
+	docker         lipgloss.Style
+	infra          lipgloss.Style
+	ok             lipgloss.Style
+	warn           lipgloss.Style
+	danger         lipgloss.Style
 	liveDot        lipgloss.Style
 	pausedDot      lipgloss.Style
+	syncDot        lipgloss.Style
 	tabActive      lipgloss.Style
 	tabInactive    lipgloss.Style
 	headerRule     lipgloss.Style
-	panel          lipgloss.Style
-	panelFocused   lipgloss.Style
+	border         lipgloss.Style
+	borderFocused  lipgloss.Style
 	tableHeader    lipgloss.Style
 	rowSelected    lipgloss.Style
 	rowNormal      lipgloss.Style
@@ -55,65 +56,57 @@ type theme struct {
 	inspectorSect  lipgloss.Style
 	inspectorLabel lipgloss.Style
 	inspectorVal   lipgloss.Style
-	legendGlyphDev lipgloss.Style
 }
 
 func newTheme() theme {
 	return theme{
-		brand:       lipgloss.NewStyle().Bold(true).Foreground(colorFrost),
-		brandSub:    lipgloss.NewStyle().Foreground(colorFjord),
-		muted:       lipgloss.NewStyle().Foreground(colorMuted),
+		brand:       lipgloss.NewStyle().Bold(true).Foreground(colorInk),
+		muted:       lipgloss.NewStyle().Foreground(colorSubtle),
 		dim:         lipgloss.NewStyle().Foreground(colorDim),
-		text:        lipgloss.NewStyle().Foreground(colorText),
-		bright:      lipgloss.NewStyle().Bold(true).Foreground(colorFrost),
-		fjord:       lipgloss.NewStyle().Foreground(colorFjord),
-		blue:        lipgloss.NewStyle().Foreground(colorDeepFjord),
-		aurora:      lipgloss.NewStyle().Foreground(colorAurora),
-		amber:       lipgloss.NewStyle().Foreground(colorAmber),
-		coral:       lipgloss.NewStyle().Foreground(colorCoral),
-		liveDot:     lipgloss.NewStyle().Foreground(colorAurora),
-		pausedDot:   lipgloss.NewStyle().Foreground(colorAmber),
-		tabActive:   lipgloss.NewStyle().Bold(true).Foreground(colorFrost).Underline(true),
-		tabInactive: lipgloss.NewStyle().Foreground(colorMuted),
+		text:        lipgloss.NewStyle().Foreground(colorInk),
+		bright:      lipgloss.NewStyle().Bold(true).Foreground(colorInk),
+		dev:         lipgloss.NewStyle().Foreground(colorDev),
+		docker:      lipgloss.NewStyle().Foreground(colorDocker),
+		infra:       lipgloss.NewStyle().Foreground(colorInfra),
+		ok:          lipgloss.NewStyle().Foreground(colorOk),
+		warn:        lipgloss.NewStyle().Foreground(colorWarn),
+		danger:      lipgloss.NewStyle().Foreground(colorDanger),
+		liveDot:     lipgloss.NewStyle().Foreground(colorOk),
+		pausedDot:   lipgloss.NewStyle().Foreground(colorWarn),
+		syncDot:     lipgloss.NewStyle().Foreground(colorDev),
+		tabActive:   lipgloss.NewStyle().Bold(true).Foreground(colorInk).Underline(true),
+		tabInactive: lipgloss.NewStyle().Foreground(colorSubtle),
 		headerRule:  lipgloss.NewStyle().Foreground(colorBorder),
-		panel: lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(colorBorder).
-			Padding(0, 1),
-		panelFocused: lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(colorBorderHi).
-			Padding(0, 1),
+		border:      lipgloss.NewStyle().Foreground(colorBorder),
+		borderFocused: lipgloss.NewStyle().
+			Foreground(colorBorderHi),
 		tableHeader: lipgloss.NewStyle().
 			Bold(true).
-			Foreground(colorDeepFjord),
+			Foreground(colorSubtle),
 		rowSelected: lipgloss.NewStyle().
-			Background(colorSurface).
-			Foreground(colorFrost).
+			Background(colorSelBg).
+			Foreground(colorSelFg).
 			Bold(true),
-		rowNormal: lipgloss.NewStyle().Foreground(colorText),
-		rowMuted:  lipgloss.NewStyle().Foreground(colorMuted),
-		rowNew:    lipgloss.NewStyle().Foreground(colorAurora),
+		rowNormal: lipgloss.NewStyle().Foreground(colorInk),
+		rowMuted:  lipgloss.NewStyle().Foreground(colorSubtle),
+		rowNew:    lipgloss.NewStyle().Foreground(colorOk),
 		modalDanger: lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(colorCoral).
-			Background(colorBgSubtle).
+			Border(lipgloss.NormalBorder()).
+			BorderForeground(colorDanger).
 			Padding(1, 2),
 		modalInfo: lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
+			Border(lipgloss.NormalBorder()).
 			BorderForeground(colorBorderHi).
-			Background(colorBgSubtle).
 			Padding(1, 2),
-		keyCap:         lipgloss.NewStyle().Bold(true).Foreground(colorFrost),
-		footerText:     lipgloss.NewStyle().Foreground(colorMuted),
-		searchPrompt:   lipgloss.NewStyle().Bold(true).Foreground(colorFjord),
-		searchBox:      lipgloss.NewStyle().Foreground(colorFrost),
-		toastOk:        lipgloss.NewStyle().Foreground(colorAurora),
-		toastWarn:      lipgloss.NewStyle().Foreground(colorAmber),
-		toastErr:       lipgloss.NewStyle().Foreground(colorCoral),
-		inspectorSect:  lipgloss.NewStyle().Bold(true).Foreground(colorDeepFjord),
-		inspectorLabel: lipgloss.NewStyle().Foreground(colorMuted).Width(10),
-		inspectorVal:   lipgloss.NewStyle().Foreground(colorText),
-		legendGlyphDev: lipgloss.NewStyle().Foreground(colorFjord),
+		keyCap:         lipgloss.NewStyle().Bold(true).Foreground(colorInk),
+		footerText:     lipgloss.NewStyle().Foreground(colorSubtle),
+		searchPrompt:   lipgloss.NewStyle().Bold(true).Foreground(colorDev),
+		searchBox:      lipgloss.NewStyle().Foreground(colorInk),
+		toastOk:        lipgloss.NewStyle().Foreground(colorOk),
+		toastWarn:      lipgloss.NewStyle().Foreground(colorWarn),
+		toastErr:       lipgloss.NewStyle().Foreground(colorDanger),
+		inspectorSect:  lipgloss.NewStyle().Bold(true).Foreground(colorSubtle),
+		inspectorLabel: lipgloss.NewStyle().Foreground(colorSubtle),
+		inspectorVal:   lipgloss.NewStyle().Foreground(colorInk),
 	}
 }

@@ -271,7 +271,7 @@ func TestKillModalBlocksAmbiguousContainerAndCyclesExtraPIDs(t *testing.T) {
 		},
 	})
 
-	if !strings.Contains(m.View(), "9002") || !strings.Contains(m.View(), "CONTAINER AMBÍGUO") {
+	if !strings.Contains(m.View(), "9002") || !strings.Contains(m.View(), "Container ambíguo") {
 		t.Fatalf("expected inspector to show extra PID and ambiguity warning:\n%s", m.View())
 	}
 

@@ -325,8 +325,8 @@ func (m Model) selectedEntry() (model.PortEntry, bool) {
 }
 
 func (m Model) tableHeight() int {
-	// header (3) + tabs (2) + optional search (1) + optional pinned (1) + table border (2) + table header (1) + footer (2) + status (1)
-	overhead := 12
+	// header (2) + tabs (1) + optional search (1) + optional pinned (1) + panel borders (2) + table header (1) + status (1) + footer (1)
+	overhead := 8
 	if m.mode == modeSearch || m.query != "" {
 		overhead++
 	}
@@ -334,8 +334,8 @@ func (m Model) tableHeight() int {
 		overhead++
 	}
 	h := m.height - overhead
-	if h < 5 {
-		h = 5
+	if h < 3 {
+		h = 3
 	}
 	return h
 }
@@ -531,7 +531,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "r":
 		return m, tea.Batch(m.setToast("atualizando portas...", toastInfo), m.startScan())
 	case "enter":
-		if _, ok := m.selectedEntry(); ok && m.width < 112 {
+		if _, ok := m.selectedEntry(); ok && m.width < wideLayoutMinWidth {
 			m.mode = modeInspectModal
 		}
 	case "x", "delete":
