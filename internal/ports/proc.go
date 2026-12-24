@@ -27,7 +27,8 @@ func EnrichFromProc(p *model.ProcessInfo) {
 		return
 	}
 	base := filepath.Join(procRoot, strconv.Itoa(p.PID))
-	if _, err := os.Stat(base); err != nil {
+	info, err := os.Stat(base)
+	if err != nil {
 		return
 	}
 
@@ -87,11 +88,9 @@ func EnrichFromProc(p *model.ProcessInfo) {
 	}
 
 	// Process start time & uptime using /proc/<pid> directory mtime as reliable fallback.
-	if info, err := os.Stat(base); err == nil {
-		started := info.ModTime()
-		p.StartTime = started.Unix()
-		p.Uptime = formatDuration(time.Since(started))
-	}
+	started := info.ModTime()
+	p.StartTime = started.Unix()
+	p.Uptime = formatDuration(time.Since(started))
 
 	p.Children = FindChildPIDs(p.PID)
 	p.Unknown = false

@@ -146,7 +146,7 @@ func FilterEntries(entries []model.PortEntry, cat model.Category, query string) 
 				continue
 			}
 		case model.CatDocker:
-			if e.Container == nil {
+			if e.Container == nil && !e.ContainerAmbiguous {
 				continue
 			}
 		case model.CatInfra:
@@ -178,57 +178,78 @@ func FilterEntries(entries []model.PortEntry, cat model.Category, query string) 
 	return out
 }
 
-// SortEntries sorts entries in place.
+// SortEntries sorts entries in place with a strict weak ordering and deterministic tie-breakers.
 func SortEntries(entries []model.PortEntry, mode model.SortMode, desc bool) {
 	sort.SliceStable(entries, func(i, j int) bool {
 		a, b := entries[i], entries[j]
-		var less bool
-		switch mode {
-		case model.SortRelevance:
-			ra, rb := a.CategoryRank(), b.CategoryRank()
-			if ra != rb {
-				less = ra < rb
-			} else if a.Port != b.Port {
-				less = a.Port < b.Port
-			} else {
-				less = a.Protocol < b.Protocol
-			}
-		case model.SortPID:
-			less = a.Process.PID < b.Process.PID
-		case model.SortProcess:
-			na, nb := strings.ToLower(a.DisplayName()), strings.ToLower(b.DisplayName())
-			if na != nb {
-				less = na < nb
-			} else {
-				less = a.Port < b.Port
-			}
-		case model.SortMemory:
-			if a.Process.MemoryKB != b.Process.MemoryKB {
-				less = a.Process.MemoryKB < b.Process.MemoryKB
-			} else {
-				less = a.Port < b.Port
-			}
-		case model.SortUptime:
-			// Newer start time = smaller uptime
-			if a.Process.StartTime != b.Process.StartTime {
-				less = a.Process.StartTime > b.Process.StartTime
-			} else {
-				less = a.Port < b.Port
-			}
-		default: // SortPort
-			if a.Port != b.Port {
-				less = a.Port < b.Port
-			} else if a.Protocol != b.Protocol {
-				less = a.Protocol < b.Protocol
-			} else {
-				less = a.Address < b.Address
+		if mode == model.SortUptime {
+			aZero := a.Process.StartTime <= 0
+			bZero := b.Process.StartTime <= 0
+			if aZero != bZero {
+				// Unknown uptime always sorts last regardless of direction.
+				return !aZero
 			}
 		}
-		if desc {
-			return !less
+		cmp := compareEntries(a, b, mode)
+		if cmp != 0 {
+			if desc {
+				return cmp > 0
+			}
+			return cmp < 0
 		}
-		return less
+		return compareTieBreak(a, b) < 0
 	})
+}
+
+func compareEntries(a, b model.PortEntry, mode model.SortMode) int {
+	switch mode {
+	case model.SortRelevance:
+		return cmpInt(a.CategoryRank(), b.CategoryRank())
+	case model.SortPID:
+		return cmpInt(a.Process.PID, b.Process.PID)
+	case model.SortProcess:
+		return strings.Compare(strings.ToLower(a.DisplayName()), strings.ToLower(b.DisplayName()))
+	case model.SortMemory:
+		return cmpInt64(a.Process.MemoryKB, b.Process.MemoryKB)
+	case model.SortUptime:
+		// Newer start time (larger Unix timestamp) means smaller uptime.
+		return cmpInt64(b.Process.StartTime, a.Process.StartTime)
+	default: // SortPort
+		return cmpInt(a.Port, b.Port)
+	}
+}
+
+func compareTieBreak(a, b model.PortEntry) int {
+	if c := cmpInt(a.Port, b.Port); c != 0 {
+		return c
+	}
+	if c := strings.Compare(string(a.Protocol), string(b.Protocol)); c != 0 {
+		return c
+	}
+	if c := strings.Compare(a.Address, b.Address); c != 0 {
+		return c
+	}
+	return cmpInt(a.Process.PID, b.Process.PID)
+}
+
+func cmpInt(a, b int) int {
+	if a < b {
+		return -1
+	}
+	if a > b {
+		return 1
+	}
+	return 0
+}
+
+func cmpInt64(a, b int64) int {
+	if a < b {
+		return -1
+	}
+	if a > b {
+		return 1
+	}
+	return 0
 }
 
 // FindByPort returns all entries listening on a given port.

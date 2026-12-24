@@ -117,6 +117,133 @@ func TestFindByPortRejectsInvalidProto(t *testing.T) {
 	}
 }
 
+func TestSortEntriesStrictWeakOrderingAndUnknownUptime(t *testing.T) {
+	modes := []model.SortMode{
+		model.SortRelevance,
+		model.SortPort,
+		model.SortPID,
+		model.SortProcess,
+		model.SortMemory,
+		model.SortUptime,
+	}
+
+	base := []model.PortEntry{
+		{Port: 4000, Protocol: model.ProtoTCP, Address: "127.0.0.1", Category: model.CatDev, Process: model.ProcessInfo{PID: 200, Name: "node", MemoryKB: 100, StartTime: 0}},
+		{Port: 3000, Protocol: model.ProtoTCP, Address: "127.0.0.1", Category: model.CatDev, Process: model.ProcessInfo{PID: 100, Name: "node", MemoryKB: 100, StartTime: 500}},
+		{Port: 3000, Protocol: model.ProtoUDP, Address: "127.0.0.1", Category: model.CatDev, Process: model.ProcessInfo{PID: 100, Name: "node", MemoryKB: 100, StartTime: 500}},
+		{Port: 5432, Protocol: model.ProtoTCP, Address: "127.0.0.1", Category: model.CatInfra, Process: model.ProcessInfo{PID: 300, Name: "postgres", MemoryKB: 500, StartTime: 100}},
+		{Port: 6379, Protocol: model.ProtoTCP, Address: "127.0.0.1", Category: model.CatInfra, Process: model.ProcessInfo{PID: 400, Name: "redis", MemoryKB: 200, StartTime: 0}},
+	}
+
+	for _, mode := range modes {
+		for _, desc := range []bool{false, true} {
+			a := append([]model.PortEntry(nil), base...)
+			b := append([]model.PortEntry(nil), base...)
+			SortEntries(a, mode, desc)
+			SortEntries(b, mode, desc)
+			for i := range a {
+				if a[i].Key() != b[i].Key() {
+					t.Fatalf("non-deterministic sort for mode=%v desc=%v at index %d", mode, desc, i)
+				}
+			}
+			// Reverse input must yield the exact same deterministic order.
+			rev := make([]model.PortEntry, len(base))
+			for i := range base {
+				rev[i] = base[len(base)-1-i]
+			}
+			SortEntries(rev, mode, desc)
+			for i := range a {
+				if a[i].Key() != rev[i].Key() {
+					t.Fatalf("unstable/invalid ordering for mode=%v desc=%v: %s vs %s", mode, desc, a[i].Key(), rev[i].Key())
+				}
+			}
+			if mode == model.SortUptime {
+				// Entries with StartTime==0 must always sit at the tail regardless of desc.
+				if a[len(a)-1].Process.StartTime != 0 || a[len(a)-2].Process.StartTime != 0 {
+					t.Fatalf("expected unknown uptime last for desc=%v, got %+v", desc, a)
+				}
+			}
+		}
+	}
+}
+
+func TestFilterDockerIncludesAmbiguous(t *testing.T) {
+	entries := []model.PortEntry{
+		{Port: 3000, Protocol: model.ProtoTCP, Category: model.CatDev},
+		{Port: 8080, Protocol: model.ProtoTCP, Category: model.CatDocker, ContainerAmbiguous: true},
+		{Port: 5432, Protocol: model.ProtoTCP, Category: model.CatDocker, Container: &model.ContainerInfo{Name: "pg"}},
+	}
+	got := FilterEntries(entries, model.CatDocker, "")
+	if len(got) != 2 || got[0].Port != 8080 || got[1].Port != 5432 {
+		t.Fatalf("expected CatDocker to include ambiguous container, got %+v", got)
+	}
+}
+
+func TestClassifyFalsePositivesAndCriticalDaemons(t *testing.T) {
+	// 1. "airflow" must not trigger "air" (Go/Air).
+	airflow := model.PortEntry{
+		Port:     8088,
+		Protocol: model.ProtoTCP,
+		Process:  model.ProcessInfo{PID: 10, Name: "airflow", Cmdline: "airflow webserver"},
+	}
+	Classify(&airflow)
+	if airflow.Service == "Go / Air" {
+		t.Errorf("airflow falsely classified as Go / Air: %+v", airflow)
+	}
+
+	// 2. "google-chrome" must not trigger dev hint "go".
+	chrome := model.PortEntry{
+		Port:     9555,
+		Protocol: model.ProtoTCP,
+		Process:  model.ProcessInfo{PID: 11, Name: "google-chrome", Cmdline: "/usr/bin/google-chrome --headless"},
+	}
+	Classify(&chrome)
+	if chrome.Category == model.CatDev {
+		t.Errorf("google-chrome falsely classified as dev: %+v", chrome)
+	}
+
+	// 3. "decode" must not trigger desktop hint "code" (VS Code).
+	decode := model.PortEntry{
+		Port:     7777,
+		Protocol: model.ProtoTCP,
+		Process:  model.ProcessInfo{PID: 12, Name: "decode", Cmdline: "decode --port 7777"},
+	}
+	Classify(&decode)
+	if decode.Service == "VS Code" {
+		t.Errorf("decode falsely classified as VS Code: %+v", decode)
+	}
+
+	// 4. Node app with DATABASE_URL=postgres://... in cmdline must not be classified as PostgreSQL.
+	nodeEnv := model.PortEntry{
+		Port:     3010,
+		Protocol: model.ProtoTCP,
+		Process:  model.ProcessInfo{PID: 13, Name: "node", Cmdline: "node server.js --db=postgres://localhost/app"},
+	}
+	Classify(&nodeEnv)
+	if nodeEnv.Category == model.CatInfra || nodeEnv.Service == "PostgreSQL" {
+		t.Errorf("node app with postgres arg falsely classified as infra: %+v", nodeEnv)
+	}
+
+	// 5. Critical OS daemons on ports >= 1024 must still set IsSystem=true and DangerWhy.
+	avahi := model.PortEntry{Port: 5353, Protocol: model.ProtoUDP, Process: model.ProcessInfo{PID: 20, Name: "avahi-daemon"}}
+	Classify(&avahi)
+	if !avahi.Process.IsSystem || avahi.Process.DangerWhy == "" {
+		t.Errorf("expected avahi-daemon:5353 to be marked system/dangerous, got %+v", avahi.Process)
+	}
+	ts := model.PortEntry{Port: 41641, Protocol: model.ProtoUDP, Process: model.ProcessInfo{PID: 21, Name: "tailscaled"}}
+	Classify(&ts)
+	if !ts.Process.IsSystem || ts.Process.DangerWhy == "" {
+		t.Errorf("expected tailscaled:41641 to be marked system/dangerous, got %+v", ts.Process)
+	}
+
+	// 6. Ambiguous container must classify as CatDocker with helpful description.
+	amb := model.PortEntry{Port: 5432, Protocol: model.ProtoTCP, ContainerAmbiguous: true}
+	Classify(&amb)
+	if amb.Category != model.CatDocker || amb.Service != "PostgreSQL" {
+		t.Errorf("expected ambiguous container on 5432 to be docker/PostgreSQL, got %+v", amb)
+	}
+}
+
 type noopListener struct{}
 
 func (noopListener) Accept() (net.Conn, error) { return nil, errors.New("closed") }

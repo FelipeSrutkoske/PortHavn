@@ -213,18 +213,28 @@ func addressesOverlap(a, b string) bool {
 	return false
 }
 
-// FetchDockerPorts queries running Docker (or Podman) containers safely with a short timeout.
+// FetchDockerPorts queries running Docker and Podman containers safely with a short timeout per runtime.
 func FetchDockerPorts(ctx context.Context) ContainerPortMap {
-	if _, err := exec.LookPath("docker"); err != nil {
-		return nil
-	}
-	cctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-	defer cancel()
 	format := "{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}\t{{.Label \"com.docker.compose.project\"}}\t{{.Label \"com.docker.compose.service\"}}"
-	cmd := exec.CommandContext(cctx, "docker", "ps", "--format", format)
-	out, err := cmd.Output()
-	if err != nil {
+	combined := make(ContainerPortMap)
+	for _, runtime := range []string{"docker", "podman"} {
+		path, err := exec.LookPath(runtime)
+		if err != nil {
+			continue
+		}
+		cctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+		cmd := exec.CommandContext(cctx, path, "ps", "--format", format)
+		out, runErr := cmd.Output()
+		cancel()
+		if runErr != nil {
+			continue
+		}
+		for key, bindings := range ParseDockerPS(string(out), runtime) {
+			combined[key] = append(combined[key], bindings...)
+		}
+	}
+	if len(combined) == 0 {
 		return nil
 	}
-	return ParseDockerPS(string(out), "docker")
+	return combined
 }

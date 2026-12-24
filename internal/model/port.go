@@ -2,6 +2,8 @@ package model
 
 import (
 	"fmt"
+	"net/netip"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -149,16 +151,84 @@ func (p PortEntry) DisplayName() string {
 	return "sistema (sem sudo)"
 }
 
+func normalizeAddr(addr string) string {
+	s := strings.TrimSpace(addr)
+	s = strings.TrimPrefix(s, "[")
+	s = strings.TrimSuffix(s, "]")
+	if zone := strings.Index(s, "%"); zone != -1 {
+		s = s[:zone]
+	}
+	if s == "" || s == "*" {
+		return "*"
+	}
+	if parsed, err := netip.ParseAddr(s); err == nil {
+		return parsed.Unmap().String()
+	}
+	return strings.ToLower(s)
+}
+
 // Exposure returns a short human label describing how reachable the socket is.
 func (p PortEntry) Exposure() string {
 	if p.IsWildcard() {
 		return "rede"
 	}
-	addr := strings.Trim(p.Address, "[]")
-	if strings.HasPrefix(addr, "127.") || addr == "::1" {
+	norm := normalizeAddr(p.Address)
+	if parsed, err := netip.ParseAddr(norm); err == nil && parsed.IsLoopback() {
+		return "local"
+	}
+	if strings.HasPrefix(norm, "127.") || norm == "::1" {
 		return "local"
 	}
 	return "privado"
+}
+
+// CategoryLabel returns a concise label for the entry's classification.
+func (p PortEntry) CategoryLabel() string {
+	if p.Container != nil || p.ContainerAmbiguous {
+		return "docker"
+	}
+	switch p.Category {
+	case CatDev:
+		return "dev"
+	case CatDocker:
+		return "docker"
+	case CatInfra:
+		return "infra"
+	default:
+		return "sys"
+	}
+}
+
+// WhatLabel produces a concise, human-first description shared by CLI and TUI tables.
+func (p PortEntry) WhatLabel() string {
+	if p.Container != nil {
+		if p.Service != "" && p.Service != "Docker" {
+			return fmt.Sprintf("%s · %s", p.Container.Name, p.Service)
+		}
+		return p.Container.Name
+	}
+	if p.ContainerAmbiguous {
+		if p.Service != "" && p.Service != "Docker" {
+			return fmt.Sprintf("%s · container ambíguo", p.Service)
+		}
+		return "container ambíguo"
+	}
+	if p.Service != "" && p.ProjectHint != "" && p.Category == CatDev {
+		return fmt.Sprintf("%s · %s", p.Service, p.ProjectHint)
+	}
+	if p.Service != "" {
+		if p.Process.Unknown {
+			return p.Service + " (sistema)"
+		}
+		return p.Service
+	}
+	if p.Process.Name != "" {
+		if p.ProjectHint != "" && p.Category == CatDev {
+			return fmt.Sprintf("%s · %s", p.Process.Name, p.ProjectHint)
+		}
+		return p.Process.Name
+	}
+	return "sistema (sem sudo)"
 }
 
 // CategoryRank returns ordering priority for relevance sorting.
@@ -180,20 +250,43 @@ func (p PortEntry) CategoryRank() int {
 
 // IsWildcard reports whether the socket is exposed beyond loopback.
 func (p PortEntry) IsWildcard() bool {
-	addr := strings.Trim(p.Address, "[]")
-	return addr == "0.0.0.0" || addr == "::" || addr == "*" || addr == ""
+	norm := normalizeAddr(p.Address)
+	return norm == "0.0.0.0" || norm == "::" || norm == "*"
 }
 
-// URL returns a clickable local URL hint for common HTTP-like ports.
+// URL returns a clickable local URL hint suited to the socket protocol and service.
 func (p PortEntry) URL() string {
 	if p.Protocol == ProtoUDP {
 		return fmt.Sprintf("udp://localhost:%d", p.Port)
 	}
-	scheme := "http"
-	if p.Port == 443 || p.Port == 8443 {
-		scheme = "https"
+	switch p.Port {
+	case 22:
+		return fmt.Sprintf("ssh://localhost:%d", p.Port)
+	case 5432, 5433, 54322:
+		return fmt.Sprintf("postgres://localhost:%d", p.Port)
+	case 3306:
+		return fmt.Sprintf("mysql://localhost:%d", p.Port)
+	case 6379, 6380:
+		return fmt.Sprintf("redis://localhost:%d", p.Port)
+	case 27017:
+		return fmt.Sprintf("mongodb://localhost:%d", p.Port)
+	case 5672:
+		return fmt.Sprintf("amqp://localhost:%d", p.Port)
+	case 443, 8443:
+		return fmt.Sprintf("https://localhost:%d", p.Port)
 	}
-	return fmt.Sprintf("%s://localhost:%d", scheme, p.Port)
+	if (p.Category == CatInfra || p.Category == CatSystem) && !isLikelyWebPort(p.Port) {
+		return fmt.Sprintf("tcp://localhost:%d", p.Port)
+	}
+	return fmt.Sprintf("http://localhost:%d", p.Port)
+}
+
+func isLikelyWebPort(port int) bool {
+	switch port {
+	case 80, 443, 2019, 6333, 7700, 8025, 8080, 8123, 8200, 8384, 8443, 9001, 9090, 9200, 11434, 15672, 54321:
+		return true
+	}
+	return port >= 3000 && port <= 3999
 }
 
 // MatchesQuery reports whether the entry matches a case-insensitive search query.
@@ -202,16 +295,18 @@ func (p PortEntry) MatchesQuery(q string) bool {
 	if q == "" {
 		return true
 	}
-	portStr := fmt.Sprintf("%d", p.Port)
+	portStr := strconv.Itoa(p.Port)
 	pidStr := ""
 	if p.Process.PID > 0 {
-		pidStr = fmt.Sprintf("%d", p.Process.PID)
+		pidStr = strconv.Itoa(p.Process.PID)
 	}
 	fields := []string{
 		portStr,
 		pidStr,
 		string(p.Protocol),
 		p.Address,
+		p.Exposure(),
+		p.CategoryLabel(),
 		p.Service,
 		p.Description,
 		p.ProjectHint,
@@ -220,8 +315,18 @@ func (p PortEntry) MatchesQuery(q string) bool {
 		p.Process.CWD,
 		p.Process.User,
 	}
+	for _, ep := range p.ExtraPIDs {
+		if ep > 0 {
+			fields = append(fields, strconv.Itoa(ep))
+		}
+	}
 	if p.Container != nil {
-		fields = append(fields, p.Container.Name, p.Container.Image, p.Container.Project, p.Container.Service)
+		fields = append(fields, p.Container.Name, p.Container.ID, p.Container.Image, p.Container.Project, p.Container.Service)
+	}
+	for _, c := range p.ContainerCandidates {
+		if c != nil {
+			fields = append(fields, c.Name, c.ID, c.Image)
+		}
 	}
 	for _, f := range fields {
 		if f != "" && strings.Contains(strings.ToLower(f), q) {

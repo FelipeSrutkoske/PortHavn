@@ -170,8 +170,76 @@ var criticalProcesses = map[string]string{
 	"avahi-daemon":    "descoberta de rede mDNS",
 	"cupsd":           "serviço de impressão",
 	"tailscaled":      "VPN Tailscale",
-	"postgres":        "banco PostgreSQL",
-	"mysqld":          "banco MySQL",
+}
+
+var dbProcesses = map[string]string{
+	"postgres": "banco PostgreSQL",
+	"mysqld":   "banco MySQL",
+	"mariadbd": "banco MariaDB",
+}
+
+func cmdExeBase(lowerCmd string) string {
+	for _, tok := range strings.Fields(lowerCmd) {
+		if strings.Contains(tok, "=") && !strings.HasPrefix(tok, "/") && !strings.HasPrefix(tok, ".") {
+			continue
+		}
+		if strings.HasPrefix(tok, "-") {
+			continue
+		}
+		return filepath.Base(tok)
+	}
+	return ""
+}
+
+func hasCmdToken(lowerCmd string, tokens ...string) bool {
+	for _, tok := range strings.Fields(lowerCmd) {
+		if strings.HasPrefix(tok, "-") {
+			continue
+		}
+		if strings.Contains(tok, "=") && !strings.HasPrefix(tok, "/") && !strings.HasPrefix(tok, ".") {
+			continue
+		}
+		base := filepath.Base(tok)
+		for _, want := range tokens {
+			if tok == want || base == want {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func matchesDevHint(nameOrBase, hint string) bool {
+	if nameOrBase == "" || hint == "" {
+		return false
+	}
+	if len(hint) <= 3 {
+		return nameOrBase == hint
+	}
+	return nameOrBase == hint || strings.HasPrefix(nameOrBase, hint)
+}
+
+func matchesCmdDevHint(lowerCmd, hint string) bool {
+	for _, tok := range strings.Fields(lowerCmd) {
+		if strings.HasPrefix(tok, "-") {
+			continue
+		}
+		if strings.Contains(tok, "=") && !strings.HasPrefix(tok, "/") && !strings.HasPrefix(tok, ".") {
+			continue
+		}
+		base := filepath.Base(tok)
+		if matchesDevHint(base, hint) || tok == hint {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesDesktopHint(lowerName, needle string) bool {
+	if needle == "code" {
+		return lowerName == "code" || strings.HasPrefix(lowerName, "code-") || strings.HasPrefix(lowerName, "code ")
+	}
+	return strings.Contains(lowerName, needle)
 }
 
 var (
@@ -243,7 +311,7 @@ func Classify(entry *model.PortEntry) {
 		entry.ProjectHint = inferProjectFromCWD(entry.Process.CWD)
 	}
 
-	// 2. Container-backed port.
+	// 2. Container-backed port (including ambiguous matches).
 	if entry.Container != nil {
 		entry.Category = model.CatDocker
 		if meta, ok := knownServices[entry.Port]; ok {
@@ -255,14 +323,26 @@ func Classify(entry *model.PortEntry) {
 		}
 		return
 	}
+	if entry.ContainerAmbiguous {
+		entry.Category = model.CatDocker
+		if meta, ok := knownServices[entry.Port]; ok {
+			entry.Service = meta.Name
+			entry.Description = "associação de container ambígua · " + meta.Description
+		} else {
+			entry.Service = "Docker"
+			entry.Description = "associação de container ambígua entre múltiplos containers"
+		}
+		return
+	}
 
-	// 3. Process-specific smart detection (cmdline first for Node/Python wrappers).
+	// 3. Process-specific smart detection (cmdline tokens first for Node/Python wrappers).
+	exeBase := cmdExeBase(lowerCmd)
 	switch {
 	case strings.Contains(lowerCmd, "http.server"):
 		entry.Service = "Python HTTP"
 		entry.Description = "servidor estático rápido (python -m http.server)"
 		entry.Category = model.CatDev
-	case strings.Contains(lowerCmd, "vite"):
+	case hasCmdToken(lowerCmd, "vite") || matchesDevHint(lowerName, "vite"):
 		entry.Service = "Vite"
 		entry.Description = "servidor dev Vite com HMR"
 		entry.Category = model.CatDev
@@ -270,19 +350,19 @@ func Classify(entry *model.PortEntry) {
 		entry.Service = "Next.js"
 		entry.Description = "aplicação web Next.js"
 		entry.Category = model.CatDev
-	case strings.Contains(lowerCmd, "uvicorn"):
+	case hasCmdToken(lowerCmd, "uvicorn") || matchesDevHint(lowerName, "uvicorn"):
 		entry.Service = "Uvicorn"
 		entry.Description = "API Python ASGI (FastAPI/Starlette)"
 		entry.Category = model.CatDev
-	case strings.Contains(lowerCmd, "gunicorn"):
+	case hasCmdToken(lowerCmd, "gunicorn") || matchesDevHint(lowerName, "gunicorn"):
 		entry.Service = "Gunicorn"
 		entry.Description = "servidor Python WSGI (Django/Flask)"
 		entry.Category = model.CatDev
-	case strings.Contains(lowerCmd, "astro"):
+	case hasCmdToken(lowerCmd, "astro") || matchesDevHint(lowerName, "astro"):
 		entry.Service = "Astro"
 		entry.Description = "servidor dev Astro"
 		entry.Category = model.CatDev
-	case strings.Contains(lowerCmd, "storybook"):
+	case hasCmdToken(lowerCmd, "storybook") || matchesDevHint(lowerName, "storybook"):
 		entry.Service = "Storybook"
 		entry.Description = "catálogo de componentes UI"
 		entry.Category = model.CatDev
@@ -290,7 +370,7 @@ func Classify(entry *model.PortEntry) {
 		entry.Service = "Prisma Studio"
 		entry.Description = "interface visual do banco Prisma"
 		entry.Category = model.CatDev
-	case strings.Contains(lowerCmd, "air"):
+	case hasCmdToken(lowerCmd, "air") || lowerName == "air":
 		entry.Service = "Go / Air"
 		entry.Description = "servidor Go com hot reload"
 		entry.Category = model.CatDev
@@ -298,7 +378,7 @@ func Classify(entry *model.PortEntry) {
 
 	if entry.Service == "" {
 		for _, h := range infraProcessHints {
-			if strings.Contains(lowerName, h.needle) || strings.Contains(lowerCmd, h.needle) {
+			if strings.Contains(lowerName, h.needle) || (exeBase != "" && strings.Contains(exeBase, h.needle)) {
 				entry.Service = h.name
 				entry.Description = h.desc
 				entry.Category = model.CatInfra
@@ -309,7 +389,7 @@ func Classify(entry *model.PortEntry) {
 
 	if entry.Service == "" {
 		for _, h := range desktopProcessHints {
-			if strings.Contains(lowerName, h.needle) {
+			if matchesDesktopHint(lowerName, h.needle) {
 				entry.Service = h.name
 				entry.Description = h.desc
 				entry.Category = model.CatSystem
@@ -339,12 +419,14 @@ func Classify(entry *model.PortEntry) {
 		}
 	}
 
-	// 6. Safety flags for system / privileged sockets.
+	// 6. Safety flags for system / privileged sockets and database processes.
 	if entry.Process.PID == 1 {
 		entry.Process.IsSystem = true
 		entry.Process.DangerWhy = "PID 1 (init do sistema)"
-	} else if why, ok := criticalProcesses[entry.Process.Name]; ok && entry.Port < 1024 {
+	} else if why, ok := criticalProcesses[entry.Process.Name]; ok {
 		entry.Process.IsSystem = true
+		entry.Process.DangerWhy = why
+	} else if why, ok := dbProcesses[entry.Process.Name]; ok {
 		entry.Process.DangerWhy = why
 	} else if entry.Port < 1024 {
 		entry.Process.IsSystem = true
@@ -358,7 +440,7 @@ func Classify(entry *model.PortEntry) {
 	// 7. Dev process heuristic if still unclassified.
 	if entry.Category == "" {
 		for _, hint := range devProcessHints {
-			if strings.Contains(lowerName, hint) || strings.Contains(lowerCmd, hint) {
+			if matchesDevHint(lowerName, hint) || matchesCmdDevHint(lowerCmd, hint) {
 				entry.Category = model.CatDev
 				if entry.Description == "" {
 					entry.Description = "processo de desenvolvimento (" + entry.Process.Name + ")"
