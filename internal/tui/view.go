@@ -498,17 +498,18 @@ func (m Model) renderKillModal() string {
 	b.WriteString("\n")
 	actions := []string{
 		m.theme.keyCap.Render("enter/y") + " confirmar",
-		m.theme.keyCap.Render("f") + " alternar força",
+		m.theme.keyCap.Render("f") + " força",
 	}
 	if e.Container != nil {
-		actions = append(actions, m.theme.keyCap.Render("d")+" alternar docker")
+		actions = append(actions, m.theme.keyCap.Render("d")+" docker")
 	} else {
-		actions = append(actions, m.theme.keyCap.Render("t")+" alternar árvore")
+		actions = append(actions, m.theme.keyCap.Render("t")+" árvore")
 	}
 	actions = append(actions, m.theme.keyCap.Render("esc")+" cancelar")
 	b.WriteString(m.theme.muted.Render(strings.Join(actions, "  ·  ")))
 
-	return m.theme.modalDanger.Width(64).Render(b.String())
+	w := minInt(maxInt(m.width-6, 48), 66)
+	return m.theme.modalDanger.Width(w).Render(b.String())
 }
 
 func (m Model) renderInspectModal() string {
