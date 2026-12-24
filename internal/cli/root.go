@@ -72,6 +72,7 @@ func newListCmd() *cobra.Command {
 		flagUDP    bool
 		flagDev    bool
 		flagDocker bool
+		flagInfra  bool
 		flagSystem bool
 		flagPinned bool
 		flagJSON   bool
@@ -98,6 +99,8 @@ func newListCmd() *cobra.Command {
 				cat = model.CatDev
 			case flagDocker:
 				cat = model.CatDocker
+			case flagInfra:
+				cat = model.CatInfra
 			case flagSystem:
 				cat = model.CatSystem
 			case flagPinned:
@@ -118,19 +121,23 @@ func newListCmd() *cobra.Command {
 				return nil
 			}
 			tw := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-			fmt.Fprintln(tw, "PORTA\tPROT\tPID\tPROCESSO\tSERVIÇO\tENDEREÇO\tMEM\tUPTIME")
+			fmt.Fprintln(tw, "PORTA\tPROT\tO QUE É\tPROCESSO\tPID\tALCANCE\tMEM\tUPTIME")
 			for _, e := range entries {
 				pid := "-"
 				if e.Process.PID > 0 {
 					pid = strconv.Itoa(e.Process.PID)
 				}
-				name := e.DisplayName()
-				if e.Container != nil {
-					name = "[docker] " + name
+				what := e.DisplayName()
+				if e.Container != nil && e.Service != "" && e.Service != "Docker" {
+					what = e.Container.Name + " · " + e.Service
+				} else if e.Service != "" && e.ProjectHint != "" && e.Category == model.CatDev {
+					what = e.Service + " · " + e.ProjectHint
+				} else if e.Service != "" && !e.Process.Unknown {
+					what = e.Service
 				}
-				svc := e.Service
-				if svc == "" {
-					svc = "-"
+				proc := e.Process.Name
+				if proc == "" {
+					proc = "protegido"
 				}
 				up := e.Process.Uptime
 				if up == "" {
@@ -141,7 +148,7 @@ func newListCmd() *cobra.Command {
 					pin = "★"
 				}
 				fmt.Fprintf(tw, "%s%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-					pin, e.Port, strings.ToUpper(string(e.Protocol)), pid, name, svc, e.Address, model.FormatMemory(e.Process.MemoryKB), up)
+					pin, e.Port, strings.ToUpper(string(e.Protocol)), what, proc, pid, e.Exposure(), model.FormatMemory(e.Process.MemoryKB), up)
 			}
 			if err := tw.Flush(); err != nil {
 				return err
@@ -156,10 +163,11 @@ func newListCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&flagUDP, "udp", false, "Mostrar apenas UDP")
 	cmd.Flags().BoolVar(&flagDev, "dev", false, "Mostrar apenas portas de desenvolvimento")
 	cmd.Flags().BoolVar(&flagDocker, "docker", false, "Mostrar apenas containers Docker")
+	cmd.Flags().BoolVar(&flagInfra, "infra", false, "Mostrar apenas bancos/cache/infraestrutura")
 	cmd.Flags().BoolVar(&flagSystem, "system", false, "Mostrar apenas portas do sistema")
 	cmd.Flags().BoolVar(&flagPinned, "pinned", false, "Mostrar apenas portas fixadas")
 	cmd.Flags().StringVarP(&flagSearch, "search", "q", "", "Filtrar por texto")
-	cmd.Flags().StringVar(&flagSort, "sort", "port", "Ordenar por: port, pid, process, mem, uptime")
+	cmd.Flags().StringVar(&flagSort, "sort", "relevance", "Ordenar por: relevance, port, pid, process, mem, uptime")
 	cmd.Flags().BoolVar(&flagJSON, "json", false, "Saída em JSON")
 	return cmd
 }
@@ -213,6 +221,9 @@ func runWho(port int, proto model.Protocol, asJSON bool) error {
 			line += fmt.Sprintf("  [docker: %s]", e.Container.Image)
 		}
 		fmt.Println(line)
+		if e.Description != "" {
+			fmt.Printf("  info: %s\n", e.Description)
+		}
 		if e.Process.CWD != "" {
 			fmt.Printf("  dir: %s\n", e.Process.CWD)
 		}
@@ -220,8 +231,8 @@ func runWho(port int, proto model.Protocol, asJSON bool) error {
 			fmt.Printf("  cmd: %s\n", e.Process.Cmdline)
 		}
 		if e.Process.User != "" || e.Process.MemoryKB > 0 || e.Process.Uptime != "" {
-			fmt.Printf("  info: user=%s mem=%s uptime=%s\n",
-				emptyDash(e.Process.User), model.FormatMemory(e.Process.MemoryKB), emptyDash(e.Process.Uptime))
+			fmt.Printf("  proc: user=%s mem=%s uptime=%s alcance=%s\n",
+				emptyDash(e.Process.User), model.FormatMemory(e.Process.MemoryKB), emptyDash(e.Process.Uptime), e.Exposure())
 		}
 	}
 	return nil
@@ -493,6 +504,8 @@ func parseProto(s string) model.Protocol {
 
 func parseSortMode(s string) model.SortMode {
 	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "port", "porta":
+		return model.SortPort
 	case "pid":
 		return model.SortPID
 	case "process", "name", "proc":
@@ -502,7 +515,7 @@ func parseSortMode(s string) model.SortMode {
 	case "uptime", "time":
 		return model.SortUptime
 	default:
-		return model.SortPort
+		return model.SortRelevance
 	}
 }
 

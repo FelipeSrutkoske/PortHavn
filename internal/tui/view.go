@@ -28,14 +28,17 @@ func (m Model) View() string {
 		for i, p := range freePinned {
 			strs[i] = strconv.Itoa(p)
 		}
-		line := m.theme.muted.Render("  Fixadas livres: ") + m.theme.green.Render(strings.Join(strs, " · "))
+		line := m.theme.muted.Render("  Fixadas livres: ") + m.theme.aurora.Render(strings.Join(strs, " · "))
 		sections = append(sections, line)
 	}
 
-	// Main workspace (split side-by-side when wide enough)
-	sideBySide := m.width >= 112
+	// Main workspace: side-by-side table + inspector on wide terminals.
+	sideBySide := m.width >= 110
 	if sideBySide {
-		inspectorW := 42
+		inspectorW := 44
+		if m.width >= 150 {
+			inspectorW = 50
+		}
 		tableW := m.width - inspectorW - 1
 		tableView := m.renderTable(tableW)
 		inspectorView := m.renderInspectorPanel(inspectorW)
@@ -49,7 +52,6 @@ func (m Model) View() string {
 
 	base := strings.Join(sections, "\n")
 
-	// Overlay modals centered over the base view.
 	switch m.mode {
 	case modeConfirmKill:
 		return m.placeOverlay(m.renderKillModal())
@@ -71,44 +73,67 @@ func (m Model) placeOverlay(modal string) string {
 }
 
 func (m Model) renderHeader() string {
-	title := m.theme.appTitle.Render("havn")
+	brand := m.theme.brand.Render("havn") + m.theme.dim.Render("  ·  ") + m.theme.brandSub.Render("porto local")
 
 	dot := m.theme.liveDot.Render("● ao vivo")
 	if m.paused {
 		dot = m.theme.pausedDot.Render("○ pausado")
 	}
 
-	devCount, dockerCount := 0, 0
+	left := " " + brand
+	right := dot
+	gap := m.width - lipgloss.Width(left) - lipgloss.Width(right) - 1
+	if gap < 2 {
+		gap = 2
+	}
+	titleRow := left + strings.Repeat(" ", gap) + right
+
+	// Compact KPI / summary row with clear semantic glyphs (no decorative pills).
+	devCount, dockerCount, infraCount, sysCount, hiddenCount := 0, 0, 0, 0, 0
 	for _, e := range m.all {
-		if e.Category == model.CatDev {
-			devCount++
+		if e.Process.Unknown {
+			hiddenCount++
 		}
-		if e.Container != nil {
+		switch {
+		case e.Container != nil:
 			dockerCount++
+		case e.Category == model.CatDev:
+			devCount++
+		case e.Category == model.CatInfra:
+			infraCount++
+		default:
+			sysCount++
 		}
 	}
 
-	summary := fmt.Sprintf("%d portas", len(m.all))
-	if devCount > 0 {
-		summary += fmt.Sprintf("  ·  %d dev", devCount)
+	stats := []string{
+		m.theme.bright.Render(fmt.Sprintf("%d", len(m.all))) + m.theme.muted.Render(" abertas"),
+		m.theme.fjord.Render("◆") + " " + m.theme.text.Render(fmt.Sprintf("%d dev", devCount)),
+		m.theme.amber.Render("◈") + " " + m.theme.text.Render(fmt.Sprintf("%d docker", dockerCount)),
+		m.theme.aurora.Render("●") + " " + m.theme.text.Render(fmt.Sprintf("%d infra", infraCount)),
+		m.theme.muted.Render(fmt.Sprintf("○ %d sistema", sysCount)),
 	}
-	if dockerCount > 0 {
-		summary += fmt.Sprintf("  ·  %d docker", dockerCount)
+	if hiddenCount > 0 {
+		if m.hideSystem {
+			stats = append(stats, m.theme.amber.Render(fmt.Sprintf("%d ocultas (u)", hiddenCount)))
+		} else {
+			stats = append(stats, m.theme.dim.Render(fmt.Sprintf("%d sem PID", hiddenCount)))
+		}
 	}
 	sortDir := "↑"
 	if m.sortDesc {
 		sortDir = "↓"
 	}
-	right := m.theme.muted.Render(fmt.Sprintf("%s  ·  ordem %s %s  ·  ", summary, m.sortMode.Label(), sortDir)) + dot
-
-	left := " " + title
-	gap := m.width - lipgloss.Width(left) - lipgloss.Width(right) - 1
-	if gap < 2 {
-		gap = 2
+	statLeft := " " + strings.Join(stats, m.theme.dim.Render("   "))
+	statRight := m.theme.muted.Render(fmt.Sprintf("ordem %s %s", m.sortMode.Label(), sortDir))
+	statGap := m.width - lipgloss.Width(statLeft) - lipgloss.Width(statRight) - 1
+	if statGap < 2 {
+		statGap = 2
 	}
-	row := left + strings.Repeat(" ", gap) + right
+	statRow := statLeft + strings.Repeat(" ", statGap) + statRight
+
 	rule := m.theme.headerRule.Render(strings.Repeat("─", maxInt(m.width, 10)))
-	return row + "\n" + rule
+	return titleRow + "\n" + statRow + "\n" + rule
 }
 
 func (m Model) renderTabs() string {
@@ -122,7 +147,7 @@ func (m Model) renderTabs() string {
 			parts = append(parts, m.theme.tabInactive.Render(label))
 		}
 	}
-	return " " + strings.Join(parts, m.theme.muted.Render("   "))
+	return " " + strings.Join(parts, m.theme.dim.Render("   "))
 }
 
 func (m Model) countForTab(cat model.Category) int {
@@ -137,6 +162,10 @@ func (m Model) countForTab(cat model.Category) int {
 			}
 		case model.CatDocker:
 			if e.Container != nil {
+				n++
+			}
+		case model.CatInfra:
+			if e.Category == model.CatInfra {
 				n++
 			}
 		case model.CatPinned:
@@ -163,68 +192,73 @@ func (m Model) countForTab(cat model.Category) int {
 func (m Model) renderSearchBar() string {
 	cursor := ""
 	if m.mode == modeSearch {
-		cursor = m.theme.accent.Render("▌")
+		cursor = m.theme.fjord.Render("▌")
 	}
-	hint := ""
+	hint := m.theme.muted.Render("   (esc limpar)")
 	if m.mode == modeSearch {
 		hint = m.theme.muted.Render("   (enter aplicar · esc limpar)")
-	} else {
-		hint = m.theme.muted.Render("   (esc limpar)")
 	}
 	return " " + m.theme.searchPrompt.Render("/") + " " + m.theme.searchBox.Render(m.query) + cursor + hint
 }
 
 func (m Model) renderTable(totalWidth int) string {
-	innerW := totalWidth - 4 // border (2) + horizontal padding (2)
+	innerW := totalWidth - 4
 	if innerW < 40 {
 		innerW = 40
 	}
 	th := m.tableHeight()
 
-	// Column widths adapt cleanly to available width.
-	portW := 8
+	// Responsive columns focused on clarity: "O QUE É" first, process/PID/alcance right after.
+	portW := 8 // glyph + space + 5 digits
 	protoW := 4
-	pidW := 7
+	pidW := 6
+	procW := 14
+	scopeW := 7
 	memW := 6
-	upW := 7
-	showMem := innerW >= 68
-	showUp := innerW >= 78
-	showService := innerW >= 88
-	addrW := 15
-	if innerW < 62 {
-		addrW = 10
+	upW := 6
+
+	showProc := innerW >= 72
+	showScope := innerW >= 62
+	showMem := innerW >= 84
+	showUp := innerW >= 92
+	if !showProc {
+		procW = 0
 	}
-	svcW := 0
-	if showService {
-		svcW = 13
+	if !showScope {
+		scopeW = 0
 	}
-	fixed := portW + protoW + pidW + addrW + 4 // spacing
+
+	fixed := portW + protoW + pidW + 3
+	if showProc {
+		fixed += procW + 1
+	}
+	if showScope {
+		fixed += scopeW + 1
+	}
 	if showMem {
 		fixed += memW + 1
 	}
 	if showUp {
 		fixed += upW + 1
 	}
-	if showService {
-		fixed += svcW + 1
-	}
-	nameW := innerW - fixed
-	if nameW < 12 {
-		nameW = 12
+	whatW := innerW - fixed
+	if whatW < 14 {
+		whatW = 14
 	}
 
 	var b strings.Builder
-	// Header line
-	hdr := fmt.Sprintf("%-*s %-*s %-*s %-*s",
+	hdr := fmt.Sprintf("%-*s %-*s %-*s",
 		portW, "PORTA",
 		protoW, "PROT",
-		pidW, "PID",
-		nameW, "PROCESSO / CONTAINER",
+		whatW, "O QUE É",
 	)
-	if showService {
-		hdr += fmt.Sprintf(" %-*s", svcW, "SERVIÇO")
+	if showProc {
+		hdr += fmt.Sprintf(" %-*s", procW, "PROCESSO")
 	}
-	hdr += fmt.Sprintf(" %-*s", addrW, "ENDEREÇO")
+	hdr += fmt.Sprintf(" %-*s", pidW, "PID")
+	if showScope {
+		hdr += fmt.Sprintf(" %-*s", scopeW, "ALCANCE")
+	}
 	if showMem {
 		hdr += fmt.Sprintf(" %*s", memW, "MEM")
 	}
@@ -235,7 +269,7 @@ func (m Model) renderTable(totalWidth int) string {
 	b.WriteByte('\n')
 
 	if m.loading {
-		b.WriteString("\n" + m.theme.muted.Render("  Escaneando portas em escuta..."))
+		b.WriteString("\n" + m.theme.muted.Render("  Escaneando portas locais..."))
 		return m.theme.panelFocused.Width(totalWidth - 2).Height(th + 2).Render(b.String())
 	}
 
@@ -243,6 +277,8 @@ func (m Model) renderTable(totalWidth int) string {
 		msg := "  Nenhuma porta encontrada para este filtro."
 		if m.query != "" {
 			msg = fmt.Sprintf("  Nenhuma porta corresponde a \"%s\".", m.query)
+		} else if m.hideSystem {
+			msg = "  Nenhuma porta de usuário aberta (pressione u para ver sistema)."
 		}
 		b.WriteString("\n" + m.theme.muted.Render(msg))
 		return m.theme.panelFocused.Width(totalWidth - 2).Height(th + 2).Render(b.String())
@@ -257,39 +293,27 @@ func (m Model) renderTable(totalWidth int) string {
 		e := m.visible[i]
 		selected := i == m.cursor
 
-		marker := " "
-		if e.Pinned {
-			marker = "★"
-		} else if e.IsNew {
-			marker = "+"
-		}
-		portText := fmt.Sprintf("%s%-*d", marker, portW-1, e.Port)
+		glyph, glyphStyle, portStyle := m.rowGlyphAndStyle(e)
+		portText := fmt.Sprintf("%s %-*d", glyph, portW-2, e.Port)
 		protoText := fmt.Sprintf("%-*s", protoW, strings.ToUpper(string(e.Protocol)))
+		whatCol := fmt.Sprintf("%-*s", whatW, truncate(buildWhatLabel(e), whatW))
+
+		line := fmt.Sprintf("%s %s %s", portText, protoText, whatCol)
+		if showProc {
+			procLabel := e.Process.Name
+			if procLabel == "" {
+				procLabel = "protegido"
+			}
+			line += fmt.Sprintf(" %-*s", procW, truncate(procLabel, procW))
+		}
 		pidText := "-"
 		if e.Process.PID > 0 {
 			pidText = strconv.Itoa(e.Process.PID)
 		}
-		pidCol := fmt.Sprintf("%-*s", pidW, pidText)
-		name := e.DisplayName()
-		if e.Container != nil {
-			name = "◈ " + name
+		line += fmt.Sprintf(" %-*s", pidW, pidText)
+		if showScope {
+			line += fmt.Sprintf(" %-*s", scopeW, e.Exposure())
 		}
-		nameCol := fmt.Sprintf("%-*s", nameW, truncate(name, nameW))
-		addr := e.Address
-		if e.IsWildcard() {
-			addr = addr + " (pub)"
-		}
-		addrCol := fmt.Sprintf("%-*s", addrW, truncate(addr, addrW))
-
-		line := fmt.Sprintf("%s %s %s %s", portText, protoText, pidCol, nameCol)
-		if showService {
-			svc := e.Service
-			if svc == "" {
-				svc = "-"
-			}
-			line += fmt.Sprintf(" %-*s", svcW, truncate(svc, svcW))
-		}
-		line += " " + addrCol
 		if showMem {
 			line += fmt.Sprintf(" %*s", memW, model.FormatMemory(e.Process.MemoryKB))
 		}
@@ -304,21 +328,15 @@ func (m Model) renderTable(totalWidth int) string {
 		if selected {
 			b.WriteString(m.theme.rowSelected.Width(innerW).Render(truncate(line, innerW)))
 		} else {
-			// Colorize port subtly on non-selected rows
-			styledPort := m.theme.port.Render(portText)
-			if e.Pinned {
-				styledPort = m.theme.amber.Render(portText)
-			} else if e.IsNew {
-				styledPort = m.theme.green.Render(portText)
-			}
 			rest := line[len(portText):]
-			if e.Container != nil {
-				b.WriteString(styledPort + m.theme.amber.Render(rest))
-			} else if e.IsNew {
-				b.WriteString(styledPort + m.theme.rowNew.Render(rest))
-			} else {
-				b.WriteString(styledPort + m.theme.rowNormal.Render(rest))
+			restStyle := m.theme.rowNormal
+			if e.IsNew {
+				restStyle = m.theme.rowNew
+			} else if e.Process.Unknown {
+				restStyle = m.theme.rowMuted
 			}
+			numText := fmt.Sprintf(" %-*d", portW-2, e.Port)
+			b.WriteString(glyphStyle.Render(glyph) + portStyle.Render(numText) + restStyle.Render(rest))
 		}
 		if i < end-1 {
 			b.WriteByte('\n')
@@ -328,18 +346,61 @@ func (m Model) renderTable(totalWidth int) string {
 	return m.theme.panelFocused.Width(totalWidth - 2).Height(th + 2).Render(b.String())
 }
 
+func (m Model) rowGlyphAndStyle(e model.PortEntry) (string, lipgloss.Style, lipgloss.Style) {
+	switch {
+	case e.Pinned:
+		return "★", m.theme.amber, m.theme.amber.Bold(true)
+	case e.IsNew:
+		return "+", m.theme.aurora, m.theme.aurora.Bold(true)
+	case e.Container != nil:
+		return "◈", m.theme.amber, m.theme.fjord.Bold(true)
+	case e.Category == model.CatDev:
+		return "◆", m.theme.fjord, m.theme.fjord.Bold(true)
+	case e.Category == model.CatInfra:
+		return "●", m.theme.aurora, m.theme.aurora
+	default:
+		return "○", m.theme.dim, m.theme.muted
+	}
+}
+
+// buildWhatLabel produces a clear, human-first description for the "O QUE É" column.
+func buildWhatLabel(e model.PortEntry) string {
+	if e.Container != nil {
+		if e.Service != "" && e.Service != "Docker" {
+			return fmt.Sprintf("%s · %s", e.Container.Name, e.Service)
+		}
+		return e.Container.Name
+	}
+	if e.Service != "" && e.ProjectHint != "" && e.Category == model.CatDev {
+		return fmt.Sprintf("%s · %s", e.Service, e.ProjectHint)
+	}
+	if e.Service != "" {
+		if e.Process.Unknown {
+			return e.Service + " (sistema)"
+		}
+		return e.Service
+	}
+	if e.Process.Name != "" {
+		if e.ProjectHint != "" && e.Category == model.CatDev {
+			return fmt.Sprintf("%s · %s", e.Process.Name, e.ProjectHint)
+		}
+		return e.Process.Name
+	}
+	return "sistema (sem sudo)"
+}
+
 func (m Model) renderInspectorPanel(width int) string {
 	th := m.tableHeight()
 	innerW := width - 4
 	e, ok := m.selectedEntry()
 	if !ok {
-		return m.theme.panel.Width(width - 2).Height(th + 2).Render(m.theme.muted.Render("Selecione uma porta\npara inspecionar."))
+		return m.theme.panel.Width(width - 2).Height(th + 2).Render(m.theme.muted.Render("Selecione uma porta\npara ver o que ela está rodando."))
 	}
 	return m.theme.panel.Width(width - 2).Height(th + 2).Render(m.formatDetails(e, innerW))
 }
 
 func (m Model) formatDetails(e model.PortEntry, width int) string {
-	valW := maxInt(width-12, 16)
+	valW := maxInt(width-11, 16)
 	kv := func(label, val string) string {
 		if val == "" {
 			val = "-"
@@ -348,25 +409,28 @@ func (m Model) formatDetails(e model.PortEntry, width int) string {
 	}
 
 	var lines []string
+	glyph, gStyle, _ := m.rowGlyphAndStyle(e)
 	title := fmt.Sprintf("Porta %d/%s", e.Port, strings.ToUpper(string(e.Protocol)))
 	if e.Service != "" {
 		title += " · " + e.Service
 	}
-	lines = append(lines, m.theme.bright.Render(title))
+	lines = append(lines, gStyle.Render(glyph)+" "+m.theme.bright.Render(title))
+	if e.Description != "" {
+		lines = append(lines, m.theme.muted.Render(wrapText(e.Description, width)))
+	}
 	lines = append(lines, m.theme.headerRule.Render(strings.Repeat("─", maxInt(width, 10))))
 
-	bindLabel := e.Address
+	lines = append(lines, m.theme.inspectorSect.Render("ACESSO"))
+	scopeDesc := e.Address + " (" + e.Exposure() + ")"
 	if e.IsWildcard() {
-		bindLabel += " (exposta)"
-	} else {
-		bindLabel += " (local)"
+		scopeDesc = e.Address + " (exposta na rede)"
 	}
-	lines = append(lines, kv("Bind", bindLabel))
+	lines = append(lines, kv("Bind", scopeDesc))
 	lines = append(lines, kv("URL", e.URL()))
 
 	if e.Container != nil {
 		lines = append(lines, "")
-		lines = append(lines, m.theme.amber.Bold(true).Render("Container ("+e.Container.Runtime+")"))
+		lines = append(lines, m.theme.amber.Bold(true).Render("CONTAINER ("+strings.ToUpper(e.Container.Runtime)+")"))
 		lines = append(lines, kv("Nome", e.Container.Name))
 		lines = append(lines, kv("Imagem", e.Container.Image))
 		lines = append(lines, kv("Status", e.Container.Status))
@@ -375,38 +439,46 @@ func (m Model) formatDetails(e model.PortEntry, width int) string {
 		}
 	}
 
-	lines = append(lines, "")
-	lines = append(lines, m.theme.bright.Render("Processo"))
-	pidStr := "indisponível"
-	if e.Process.PID > 0 {
-		pidStr = strconv.Itoa(e.Process.PID)
-	}
-	lines = append(lines, kv("PID", pidStr))
-	lines = append(lines, kv("Nome", e.Process.Name))
-	if e.Process.PPID > 0 {
-		parent := strconv.Itoa(e.Process.PPID)
-		if e.Process.ParentName != "" {
-			parent += " (" + e.Process.ParentName + ")"
-		}
-		lines = append(lines, kv("Pai", parent))
-	}
-	if len(e.Process.Children) > 0 {
-		lines = append(lines, kv("Filhos", fmt.Sprintf("%d processo(s)", len(e.Process.Children))))
-	}
-	lines = append(lines, kv("Usuário", e.Process.User))
-	lines = append(lines, kv("Memória", model.FormatMemory(e.Process.MemoryKB)))
-	lines = append(lines, kv("Uptime", e.Process.Uptime))
-
-	if e.Process.CWD != "" {
+	if e.ProjectHint != "" || e.Process.CWD != "" {
 		lines = append(lines, "")
-		lines = append(lines, m.theme.inspectorLabel.Render("Diretório"))
-		lines = append(lines, wrapText(e.Process.CWD, width))
+		lines = append(lines, m.theme.inspectorSect.Render("ORIGEM"))
+		if e.ProjectHint != "" {
+			lines = append(lines, kv("Projeto", e.ProjectHint))
+		}
+		if e.Process.CWD != "" {
+			lines = append(lines, m.theme.muted.Render(wrapText(e.Process.CWD, width)))
+		}
 	}
+
+	lines = append(lines, "")
+	lines = append(lines, m.theme.inspectorSect.Render("PROCESSO"))
+	if e.Process.PID > 0 {
+		lines = append(lines, kv("PID", strconv.Itoa(e.Process.PID)))
+		lines = append(lines, kv("Nome", e.Process.Name))
+		if e.Process.PPID > 0 {
+			parent := strconv.Itoa(e.Process.PPID)
+			if e.Process.ParentName != "" {
+				parent += " (" + e.Process.ParentName + ")"
+			}
+			lines = append(lines, kv("Pai", parent))
+		}
+		if len(e.Process.Children) > 0 {
+			lines = append(lines, kv("Filhos", fmt.Sprintf("%d processo(s)", len(e.Process.Children))))
+		}
+		lines = append(lines, kv("Usuário", e.Process.User))
+		lines = append(lines, kv("Memória", model.FormatMemory(e.Process.MemoryKB)))
+		lines = append(lines, kv("Uptime", e.Process.Uptime))
+	} else {
+		lines = append(lines, m.theme.amber.Render("PID protegido pelo sistema."))
+		lines = append(lines, m.theme.muted.Render("Rode: sudo havn"))
+	}
+
 	if e.Process.Cmdline != "" {
 		lines = append(lines, "")
-		lines = append(lines, m.theme.inspectorLabel.Render("Comando"))
+		lines = append(lines, m.theme.inspectorSect.Render("COMANDO"))
 		lines = append(lines, m.theme.muted.Render(wrapText(truncate(e.Process.Cmdline, width*3), width)))
 	}
+
 	if e.Process.IsSystem && e.Process.DangerWhy != "" {
 		lines = append(lines, "")
 		lines = append(lines, m.theme.amber.Render("Aviso: "+e.Process.DangerWhy))
@@ -425,7 +497,7 @@ func (m Model) renderStatusLine() string {
 		case toastError:
 			return " " + m.theme.toastErr.Render(m.toast)
 		default:
-			return " " + m.theme.accent.Render(m.toast)
+			return " " + m.theme.fjord.Render(m.toast)
 		}
 	}
 	if m.lastErr != "" {
@@ -435,7 +507,7 @@ func (m Model) renderStatusLine() string {
 		return " " + m.theme.muted.Render(m.snapshot.Warning)
 	}
 	if m.snapshot.Source != "" {
-		return " " + m.theme.muted.Render(fmt.Sprintf("fonte: %s · atualizado %s", m.snapshot.Source, m.snapshot.Timestamp.Format("15:04:05")))
+		return " " + m.theme.dim.Render(fmt.Sprintf("fonte: %s · atualizado %s", m.snapshot.Source, m.snapshot.Timestamp.Format("15:04:05")))
 	}
 	return " "
 }
@@ -449,18 +521,18 @@ func (m Model) renderFooter(sideBySide bool) string {
 		hint("tab", "filtro"),
 		hint("x", "parar"),
 		hint("X", "forçar"),
+		hint("u", "sistema"),
 		hint("f", "fixar"),
 		hint("c", "copiar"),
 		hint("n", "livre"),
 		hint("s", "ordenar"),
-		hint("p", "pausar"),
 		hint("?", "ajuda"),
 		hint("q", "sair"),
 	}
 	if !sideBySide {
 		items = append([]string{hint("enter", "detalhes")}, items...)
 	}
-	return " " + strings.Join(items, m.theme.muted.Render("  ·  "))
+	return " " + strings.Join(items, m.theme.dim.Render("  ·  "))
 }
 
 func (m Model) renderKillModal() string {
@@ -480,9 +552,12 @@ func (m Model) renderKillModal() string {
 	}
 
 	var b strings.Builder
-	b.WriteString(m.theme.red.Bold(true).Render(fmt.Sprintf("Liberar porta %d/%s?", e.Port, strings.ToUpper(string(e.Protocol)))))
+	b.WriteString(m.theme.coral.Bold(true).Render(fmt.Sprintf("Liberar porta %d/%s?", e.Port, strings.ToUpper(string(e.Protocol)))))
 	b.WriteString("\n\n")
 	b.WriteString(fmt.Sprintf("Alvo:  %s\n", m.theme.bright.Render(e.DisplayName())))
+	if e.Description != "" {
+		b.WriteString(fmt.Sprintf("Info:  %s\n", m.theme.muted.Render(truncate(e.Description, 50))))
+	}
 	if e.Process.PID > 0 {
 		b.WriteString(fmt.Sprintf("PID:   %d\n", e.Process.PID))
 	}
@@ -492,7 +567,7 @@ func (m Model) renderKillModal() string {
 	b.WriteString(fmt.Sprintf("Ação:  %s\n", m.theme.amber.Render(modeText)))
 
 	if e.Process.IsSystem && e.Process.DangerWhy != "" {
-		b.WriteString("\n" + m.theme.red.Render("Atenção: processo de sistema ("+e.Process.DangerWhy+")") + "\n")
+		b.WriteString("\n" + m.theme.coral.Render("Atenção: processo de sistema ("+e.Process.DangerWhy+")") + "\n")
 	}
 
 	b.WriteString("\n")
@@ -535,7 +610,7 @@ func (m Model) renderFreePortsModal() string {
 			if i == 0 {
 				prefix = "→ "
 			}
-			b.WriteString(m.theme.green.Bold(i == 0).Render(fmt.Sprintf("%s%d  (http://localhost:%d)", prefix, p, p)))
+			b.WriteString(m.theme.aurora.Bold(i == 0).Render(fmt.Sprintf("%s%d  (http://localhost:%d)", prefix, p, p)))
 			b.WriteByte('\n')
 		}
 	}
@@ -546,8 +621,9 @@ func (m Model) renderFreePortsModal() string {
 func (m Model) renderHelpModal() string {
 	rows := [][2]string{
 		{"j / k / ↑ / ↓", "Navegar na lista"},
-		{"tab / shift+tab / 1-7", "Alternar abas de filtro"},
-		{"/", "Buscar por porta, PID, nome, dir ou container"},
+		{"tab / shift+tab / 1-8", "Alternar abas de filtro"},
+		{"/", "Buscar por porta, PID, serviço, projeto ou dir"},
+		{"u", "Ocultar / mostrar portas protegidas sem PID"},
 		{"enter", "Abrir detalhes (em terminais estreitos)"},
 		{"x / delete", "Parar processo ou container (SIGTERM / docker stop)"},
 		{"X / K", "Forçar encerramento (SIGKILL / docker kill)"},

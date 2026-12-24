@@ -21,6 +21,7 @@ const (
 	CatAll    Category = "all"
 	CatDev    Category = "dev"
 	CatDocker Category = "docker"
+	CatInfra  Category = "infra"
 	CatSystem Category = "system"
 	CatPinned Category = "pinned"
 	CatTCP    Category = "tcp"
@@ -31,7 +32,8 @@ const (
 type SortMode int
 
 const (
-	SortPort SortMode = iota
+	SortRelevance SortMode = iota
+	SortPort
 	SortPID
 	SortProcess
 	SortMemory
@@ -40,6 +42,8 @@ const (
 
 func (s SortMode) Label() string {
 	switch s {
+	case SortRelevance:
+		return "DESTAQUE"
 	case SortPort:
 		return "PORTA"
 	case SortPID:
@@ -51,12 +55,12 @@ func (s SortMode) Label() string {
 	case SortUptime:
 		return "UPTIME"
 	default:
-		return "PORTA"
+		return "DESTAQUE"
 	}
 }
 
 func (s SortMode) Next() SortMode {
-	return (s + 1) % 5
+	return (s + 1) % 6
 }
 
 // ContainerInfo holds Docker/Podman metadata when a port belongs to a container.
@@ -91,17 +95,19 @@ type ProcessInfo struct {
 
 // PortEntry represents a single listening socket enriched with process/container info.
 type PortEntry struct {
-	Port      int            `json:"port"`
-	Protocol  Protocol       `json:"protocol"`
-	Address   string         `json:"address"`
-	State     string         `json:"state"`
-	Service   string         `json:"service,omitempty"`
-	Category  Category       `json:"category"`
-	Process   ProcessInfo    `json:"process"`
-	Container *ContainerInfo `json:"container,omitempty"`
-	Pinned    bool           `json:"pinned,omitempty"`
-	IsNew     bool           `json:"-"`
-	ExtraPIDs []int          `json:"extra_pids,omitempty"`
+	Port        int            `json:"port"`
+	Protocol    Protocol       `json:"protocol"`
+	Address     string         `json:"address"`
+	State       string         `json:"state"`
+	Service     string         `json:"service,omitempty"`
+	Description string         `json:"description,omitempty"`
+	ProjectHint string         `json:"project_hint,omitempty"`
+	Category    Category       `json:"category"`
+	Process     ProcessInfo    `json:"process"`
+	Container   *ContainerInfo `json:"container,omitempty"`
+	Pinned      bool           `json:"pinned,omitempty"`
+	IsNew       bool           `json:"-"`
+	ExtraPIDs   []int          `json:"extra_pids,omitempty"`
 }
 
 // Key uniquely identifies a listening port slot.
@@ -117,7 +123,39 @@ func (p PortEntry) DisplayName() string {
 	if p.Process.Name != "" {
 		return p.Process.Name
 	}
-	return "desconhecido"
+	if p.Service != "" {
+		return p.Service + " (sistema)"
+	}
+	return "sistema (sem sudo)"
+}
+
+// Exposure returns a short human label describing how reachable the socket is.
+func (p PortEntry) Exposure() string {
+	if p.IsWildcard() {
+		return "rede"
+	}
+	addr := strings.Trim(p.Address, "[]")
+	if strings.HasPrefix(addr, "127.") || addr == "::1" {
+		return "local"
+	}
+	return "privado"
+}
+
+// CategoryRank returns ordering priority for relevance sorting.
+func (p PortEntry) CategoryRank() int {
+	if p.Pinned {
+		return 0
+	}
+	switch p.Category {
+	case CatDev:
+		return 1
+	case CatDocker:
+		return 2
+	case CatInfra:
+		return 3
+	default:
+		return 4
+	}
 }
 
 // IsWildcard reports whether the socket is exposed beyond loopback.
@@ -155,6 +193,8 @@ func (p PortEntry) MatchesQuery(q string) bool {
 		string(p.Protocol),
 		p.Address,
 		p.Service,
+		p.Description,
+		p.ProjectHint,
 		p.Process.Name,
 		p.Process.Cmdline,
 		p.Process.CWD,

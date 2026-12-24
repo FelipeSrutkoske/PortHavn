@@ -84,11 +84,10 @@ func (s *SystemScanner) Scan(ctx context.Context) (model.Snapshot, error) {
 	}
 
 	if hiddenCount > 0 && warning == "" {
-		warning = fmt.Sprintf("%d socket(s) sem permissão para ver PID (use sudo para detalhes completos)", hiddenCount)
+		warning = fmt.Sprintf("%d porta(s) do sistema sem permissão de PID — use sudo havn para ver tudo", hiddenCount)
 	}
 
-	// Deduplicate dual-stack identical port/proto/pid entries for cleaner display while preserving address.
-	SortEntries(entries, model.SortPort, false)
+	SortEntries(entries, model.SortRelevance, false)
 
 	return model.Snapshot{
 		Entries:   entries,
@@ -127,6 +126,10 @@ func FilterEntries(entries []model.PortEntry, cat model.Category, query string) 
 			if e.Container == nil {
 				continue
 			}
+		case model.CatInfra:
+			if e.Category != model.CatInfra {
+				continue
+			}
 		case model.CatSystem:
 			if e.Category != model.CatSystem {
 				continue
@@ -158,6 +161,15 @@ func SortEntries(entries []model.PortEntry, mode model.SortMode, desc bool) {
 		a, b := entries[i], entries[j]
 		var less bool
 		switch mode {
+		case model.SortRelevance:
+			ra, rb := a.CategoryRank(), b.CategoryRank()
+			if ra != rb {
+				less = ra < rb
+			} else if a.Port != b.Port {
+				less = a.Port < b.Port
+			} else {
+				less = a.Protocol < b.Protocol
+			}
 		case model.SortPID:
 			less = a.Process.PID < b.Process.PID
 		case model.SortProcess:

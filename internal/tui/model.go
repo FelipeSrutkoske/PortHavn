@@ -44,6 +44,7 @@ var defaultTabs = []tabItem{
 	{model.CatAll, "Todos"},
 	{model.CatDev, "Dev"},
 	{model.CatDocker, "Docker"},
+	{model.CatInfra, "Infra"},
 	{model.CatPinned, "Fixadas"},
 	{model.CatTCP, "TCP"},
 	{model.CatUDP, "UDP"},
@@ -95,14 +96,15 @@ type Model struct {
 	firstRun bool
 	lastErr  string
 
-	activeTab int
-	query     string
-	sortMode  model.SortMode
-	sortDesc  bool
-	cursor    int
-	offset    int
-	paused    bool
-	loading   bool
+	activeTab  int
+	query      string
+	sortMode   model.SortMode
+	sortDesc   bool
+	hideSystem bool
+	cursor     int
+	offset     int
+	paused     bool
+	loading    bool
 
 	mode       viewMode
 	killTarget model.PortEntry
@@ -269,6 +271,15 @@ func (m *Model) recomputeVisible() {
 
 	cat := defaultTabs[m.activeTab].cat
 	filtered := ports.FilterEntries(m.all, cat, m.query)
+	if m.hideSystem && cat == model.CatAll {
+		onlyUser := make([]model.PortEntry, 0, len(filtered))
+		for _, e := range filtered {
+			if !e.Process.Unknown {
+				onlyUser = append(onlyUser, e)
+			}
+		}
+		filtered = onlyUser
+	}
 	ports.SortEntries(filtered, m.sortMode, m.sortDesc)
 	m.visible = filtered
 
@@ -298,8 +309,8 @@ func (m Model) selectedEntry() (model.PortEntry, bool) {
 }
 
 func (m Model) tableHeight() int {
-	// header (2) + tabs (2) + optional search (1) + optional pinned (1) + table border (2) + table header (1) + footer (2) + status (1)
-	overhead := 11
+	// header (3) + tabs (2) + optional search (1) + optional pinned (1) + table border (2) + table header (1) + footer (2) + status (1)
+	overhead := 12
 	if m.mode == modeSearch || m.query != "" {
 		overhead++
 	}
@@ -466,7 +477,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.cursor = 0
 		m.offset = 0
 		m.recomputeVisible()
-	case "1", "2", "3", "4", "5", "6", "7":
+	case "1", "2", "3", "4", "5", "6", "7", "8":
 		idx := int(msg.String()[0] - '1')
 		if idx >= 0 && idx < len(defaultTabs) {
 			m.activeTab = idx
@@ -474,6 +485,13 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.offset = 0
 			m.recomputeVisible()
 		}
+	case "u":
+		m.hideSystem = !m.hideSystem
+		m.recomputeVisible()
+		if m.hideSystem {
+			return m, m.setToast("ocultando portas protegidas sem PID", toastInfo)
+		}
+		return m, m.setToast("exibindo todas as portas", toastInfo)
 	case "/":
 		m.mode = modeSearch
 	case "esc":

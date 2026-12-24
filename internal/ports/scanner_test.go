@@ -13,11 +13,21 @@ func TestClassify(t *testing.T) {
 	dev := model.PortEntry{
 		Port:     5173,
 		Protocol: model.ProtoTCP,
-		Process:  model.ProcessInfo{PID: 1234, Name: "node", Cmdline: "node node_modules/.bin/vite"},
+		Process:  model.ProcessInfo{PID: 1234, Name: "node", Cmdline: "node node_modules/.bin/vite", CWD: "/home/dev/meu-saas"},
 	}
 	Classify(&dev)
-	if dev.Category != model.CatDev || dev.Service != "Vite" {
-		t.Errorf("expected dev/Vite, got %s/%s", dev.Category, dev.Service)
+	if dev.Category != model.CatDev || dev.Service != "Vite" || dev.ProjectHint != "meu-saas" || dev.Description == "" {
+		t.Errorf("expected dev/Vite/meu-saas with description, got %+v", dev)
+	}
+
+	infra := model.PortEntry{
+		Port:     5432,
+		Protocol: model.ProtoTCP,
+		Process:  model.ProcessInfo{PID: 1450, Name: "postgres"},
+	}
+	Classify(&infra)
+	if infra.Category != model.CatInfra || infra.Service != "PostgreSQL" || infra.Description == "" {
+		t.Errorf("expected infra/PostgreSQL with description, got %+v", infra)
 	}
 
 	sys := model.PortEntry{
@@ -34,11 +44,11 @@ func TestClassify(t *testing.T) {
 		Port:      5432,
 		Protocol:  model.ProtoTCP,
 		Process:   model.ProcessInfo{PID: 800, Name: "docker-proxy"},
-		Container: &model.ContainerInfo{Name: "pg-dev", Runtime: "docker"},
+		Container: &model.ContainerInfo{Name: "pg-dev", Image: "postgres:16", Runtime: "docker"},
 	}
 	Classify(&dk)
-	if dk.Category != model.CatDocker {
-		t.Errorf("expected docker category, got %s", dk.Category)
+	if dk.Category != model.CatDocker || dk.Service != "PostgreSQL" {
+		t.Errorf("expected docker/PostgreSQL, got %+v", dk)
 	}
 }
 
