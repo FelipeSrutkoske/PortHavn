@@ -7,13 +7,13 @@ CLI e TUI em Go com **Charmbracelet** (`bubbletea` + `lipgloss`) para descobrir,
 ### Via script (Linux / macOS — padrão open-source)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/flqs/Gatewatch/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/FelipeSrutkoske/Havn/main/install.sh | sh
 ```
 
 Opções via variáveis de ambiente:
 
 ```bash
-INSTALL_DIR=/usr/local/bin VERSION=v0.1.0 curl -fsSL https://raw.githubusercontent.com/flqs/Gatewatch/main/install.sh | sh
+INSTALL_DIR=/usr/local/bin VERSION=v0.1.0 curl -fsSL https://raw.githubusercontent.com/FelipeSrutkoske/Havn/main/install.sh | sh
 ```
 
 ### Via `make install` (build local)
@@ -25,7 +25,7 @@ make install   # instala em ~/.local/bin/gatewatch
 ### Via `go install`
 
 ```bash
-go install github.com/flqs/Gatewatch/cmd/gatewatch@latest
+go install github.com/FelipeSrutkoske/Havn/cmd/gatewatch@latest
 ```
 
 ## Atualização (`gatewatch update`)
@@ -116,3 +116,7 @@ gatewatch wait 3000 --until free --timeout 15s
 go test -race ./...
 go vet ./...
 ```
+
+## Licença
+
+Distribuído sob a **PolyForm Noncommercial License 1.0.0** — você pode usar, estudar, modificar e compartilhar para fins **não comerciais** (uso pessoal, estudo, projetos hobby, educação), mas **não** pode vender, comercializar ou embutir em produto/serviço pago sem autorização prévia. Veja [LICENSE](LICENSE).

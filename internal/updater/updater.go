@@ -21,7 +21,7 @@ import (
 )
 
 // DefaultRepo is the GitHub repository used for release checks.
-const DefaultRepo = "flqs/Gatewatch"
+const DefaultRepo = "FelipeSrutkoske/Havn"
 
 // Release represents a GitHub release response (subset of fields).
 type Release struct {

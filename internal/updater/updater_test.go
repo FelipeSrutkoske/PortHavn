@@ -68,7 +68,7 @@ func TestFetchAndInstallWithChecksum(t *testing.T) {
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/repos/flqs/Gatewatch/releases/latest":
+		case "/repos/FelipeSrutkoske/Havn/releases/latest":
 			_ = json.NewEncoder(w).Encode(Release{
 				TagName: "v0.2.0",
 				Assets: []Asset{
@@ -86,7 +86,7 @@ func TestFetchAndInstallWithChecksum(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient("flqs/Gatewatch")
+	c := NewClient("FelipeSrutkoske/Havn")
 	c.APIBase = srv.URL
 	c.OS = "linux"
 	c.Arch = "amd64"

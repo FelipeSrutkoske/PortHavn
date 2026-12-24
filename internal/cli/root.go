@@ -24,7 +24,7 @@ var (
 	Version = "0.1.0"
 	Commit  = "dev"
 	Date    = ""
-	Repo    = "flqs/Gatewatch"
+	Repo    = "FelipeSrutkoske/Havn"
 )
 
 // Execute runs the Gatewatch root command.
