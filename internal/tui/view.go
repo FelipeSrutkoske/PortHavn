@@ -9,7 +9,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 
-	"havn/internal/model"
+	"github.com/FelipeSrutkoske/Havn/internal/model"
 )
 
 const wideLayoutMinWidth = 110

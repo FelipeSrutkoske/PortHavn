@@ -13,7 +13,7 @@ import (
 	"syscall"
 	"time"
 
-	"havn/internal/model"
+	"github.com/FelipeSrutkoske/Havn/internal/model"
 )
 
 const defaultMaxTreeDepth = 32

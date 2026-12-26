@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"havn/internal/model"
+	"github.com/FelipeSrutkoske/Havn/internal/model"
 )
 
 var ssUserRe = regexp.MustCompile(`\("([^"]+)",pid=(\d+),fd=\d+\)`)

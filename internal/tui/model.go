@@ -14,9 +14,9 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"havn/internal/config"
-	"havn/internal/model"
-	"havn/internal/ports"
+	"github.com/FelipeSrutkoske/Havn/internal/config"
+	"github.com/FelipeSrutkoske/Havn/internal/model"
+	"github.com/FelipeSrutkoske/Havn/internal/ports"
 )
 
 type viewMode int

@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"havn/internal/model"
+	"github.com/FelipeSrutkoske/Havn/internal/model"
 )
 
 // BaselineEntry summarizes a listening service slot saved for cross-session comparison.

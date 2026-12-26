@@ -11,7 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"havn/internal/ports"
+	"github.com/FelipeSrutkoske/Havn/internal/ports"
 )
 
 func resolveBaselineContext(flagProject, flagFile string) (project, projectPath, path string) {

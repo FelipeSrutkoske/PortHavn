@@ -11,8 +11,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"havn/internal/model"
-	"havn/internal/ports"
+	"github.com/FelipeSrutkoske/Havn/internal/model"
+	"github.com/FelipeSrutkoske/Havn/internal/ports"
 )
 
 type fakeScanner struct {

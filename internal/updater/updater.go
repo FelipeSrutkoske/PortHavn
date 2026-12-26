@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,6 +23,9 @@ import (
 
 // DefaultRepo is the GitHub repository used for release checks.
 const DefaultRepo = "FelipeSrutkoske/Havn"
+
+// ErrNoRelease allows the official CLI to fall back to its Go module on 404.
+var ErrNoRelease = errors.New("nenhuma release encontrada")
 
 // Release represents a GitHub release response (subset of fields).
 type Release struct {
@@ -86,7 +90,7 @@ func (c *Client) FetchRelease(ctx context.Context, tag string) (*Release, error)
 	defer resp.Body.Close()
 
 	if resp.StatusCode == http.StatusNotFound {
-		return nil, fmt.Errorf("nenhuma release encontrada em %s (verifique o repositório ou publique uma tag v*)", c.Repo)
+		return nil, fmt.Errorf("%w em %s (verifique o repositório ou publique uma tag v*)", ErrNoRelease, c.Repo)
 	}
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
@@ -106,7 +110,7 @@ func (c *Client) ArchiveName(tag string) string {
 	return fmt.Sprintf("%s_%s_%s_%s.tar.gz", c.BinaryName, ver, c.OS, c.Arch)
 }
 
-// FindAsset locates the matching archive and optional checksums asset.
+// FindAsset locates the matching archive and required checksums asset.
 func (c *Client) FindAsset(rel *Release) (archive *Asset, checksums *Asset, err error) {
 	want := c.ArchiveName(rel.TagName)
 	for i := range rel.Assets {
@@ -121,25 +125,29 @@ func (c *Client) FindAsset(rel *Release) (archive *Asset, checksums *Asset, err 
 	if archive == nil {
 		return nil, checksums, fmt.Errorf("asset %s não encontrado na release %s (%s/%s)", want, rel.TagName, c.OS, c.Arch)
 	}
+	if checksums == nil {
+		return nil, nil, errors.New("release sem checksums.txt. Atualização cancelada")
+	}
 	return archive, checksums, nil
 }
 
-// Install downloads the archive, verifies SHA-256 checksum when available,
+// Install downloads the archive, verifies its SHA-256 checksum,
 // extracts the binary, and atomically replaces destPath.
 func (c *Client) Install(ctx context.Context, archive *Asset, checksums *Asset, destPath string) error {
+	if checksums == nil {
+		return errors.New("checksums.txt obrigatório para atualizar")
+	}
 	archiveData, err := c.download(ctx, archive.BrowserDownloadURL)
 	if err != nil {
 		return fmt.Errorf("falha ao baixar %s: %w", archive.Name, err)
 	}
 
-	if checksums != nil {
-		csData, err := c.download(ctx, checksums.BrowserDownloadURL)
-		if err != nil {
-			return fmt.Errorf("falha ao baixar checksums.txt: %w", err)
-		}
-		if err := VerifyChecksum(archive.Name, archiveData, csData); err != nil {
-			return err
-		}
+	csData, err := c.download(ctx, checksums.BrowserDownloadURL)
+	if err != nil {
+		return fmt.Errorf("falha ao baixar checksums.txt: %w", err)
+	}
+	if err := VerifyChecksum(archive.Name, archiveData, csData); err != nil {
+		return err
 	}
 
 	binData, err := ExtractBinaryFromTarGz(archiveData, c.BinaryName)
@@ -214,7 +222,10 @@ func ExtractBinaryFromTarGz(archive []byte, binaryName string) ([]byte, error) {
 			continue
 		}
 		if filepath.Base(hdr.Name) == binaryName {
-			return io.ReadAll(io.LimitReader(tr, 100*1024*1024))
+			if hdr.Size <= 0 || hdr.Size > 100*1024*1024 {
+				return nil, errors.New("tamanho inválido do executável no pacote")
+			}
+			return io.ReadAll(tr)
 		}
 	}
 	return nil, fmt.Errorf("binário %q não encontrado dentro do archive", binaryName)

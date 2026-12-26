@@ -4,7 +4,7 @@ import (
 	"strconv"
 	"strings"
 
-	"havn/internal/model"
+	"github.com/FelipeSrutkoske/Havn/internal/model"
 )
 
 // ParseLsof parses output from `lsof -nP -iTCP -sTCP:LISTEN -iUDP`.

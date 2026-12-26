@@ -48,8 +48,7 @@ sha256_check() {
   elif command -v shasum >/dev/null 2>&1; then
     actual="$(shasum -a 256 "$file" | awk '{print $1}')"
   else
-    log "aviso: sha256sum/shasum não encontrado; pulando verificação de integridade"
-    return 0
+    err "instale sha256sum ou shasum para verificar a integridade do pacote"
   fi
 
   [ "$expected" = "$actual" ] || err "checksum inválido para $file (esperado $expected, recebido $actual)"

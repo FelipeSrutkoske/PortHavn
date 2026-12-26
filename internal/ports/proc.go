@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"havn/internal/model"
+	"github.com/FelipeSrutkoske/Havn/internal/model"
 )
 
 var procRoot = "/proc"

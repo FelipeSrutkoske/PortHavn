@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,10 +12,15 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"havn/internal/updater"
+	"github.com/FelipeSrutkoske/Havn/internal/selfupdate"
+	"github.com/FelipeSrutkoske/Havn/internal/updater"
 )
 
 func newUpdateCmd() *cobra.Command {
+	return updateCommand(updater.NewClient)
+}
+
+func updateCommand(clientFor func(string) *updater.Client) *cobra.Command {
 	var (
 		flagCheck   bool
 		flagForce   bool
@@ -25,6 +31,7 @@ func newUpdateCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:     "update",
+		Args:    cobra.NoArgs,
 		Aliases: []string{"self-update", "upgrade"},
 		Short:   "Verifica e atualiza o Havn para a versão mais recente",
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -38,15 +45,34 @@ func newUpdateCmd() *cobra.Command {
 				repo = Repo
 			}
 
-			client := updater.NewClient(repo)
+			confirm := func(current, latest, dest string) bool {
+				if flagYes {
+					return true
+				}
+				fmt.Fprintf(out, "Atualizar havn: %s → %s\nDestino: %s\nContinuar? [s/N]: ", current, latest, dest)
+				ans, _ := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
+				switch strings.TrimSpace(strings.ToLower(ans)) {
+				case "s", "sim", "y", "yes":
+					return true
+				}
+				return false
+			}
+
+			fmt.Fprintf(out, "Consultando releases de %s...\n", repo)
+			client := clientFor(repo)
 			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 			defer cancel()
 
 			rel, err := client.FetchRelease(ctx, flagVersion)
+			if errors.Is(err, updater.ErrNoRelease) && repo == updater.DefaultRepo && flagVersion == "" {
+				fmt.Fprintln(out, "Sem release publicada. Consultando o módulo Go oficial.")
+				return selfupdate.Run(out, cmd.ErrOrStderr(), flagCheck, flagForce, confirm)
+			}
 			if err != nil {
 				return err
 			}
 
+			fmt.Fprintf(out, "Versão atual: %s\nVersão encontrada: %s\n", Version, rel.TagName)
 			cmp := updater.CompareVersions(Version, rel.TagName)
 			if cmp >= 0 && !flagForce && flagVersion == "" {
 				fmt.Fprintf(out, "Você já está na versão mais recente (%s).\n", Version)
@@ -78,21 +104,13 @@ func newUpdateCmd() *cobra.Command {
 				exePath = resolved
 			}
 
-			if !flagYes {
-				fmt.Fprintf(out, "Atualizar havn: %s → %s\n", Version, rel.TagName)
-				fmt.Fprintf(out, "Destino: %s\n", exePath)
-				fmt.Fprintf(out, "Asset:   %s\n", archive.Name)
-				fmt.Fprint(out, "Continuar? [s/N]: ")
-				reader := bufio.NewReader(cmd.InOrStdin())
-				ans, _ := reader.ReadString('\n')
-				ans = strings.TrimSpace(strings.ToLower(ans))
-				if ans != "s" && ans != "sim" && ans != "y" && ans != "yes" {
-					fmt.Fprintln(out, "Cancelado.")
-					return nil
-				}
+			fmt.Fprintf(out, "Pacote: %s\n", archive.Name)
+			if !confirm(Version, rel.TagName, exePath) {
+				fmt.Fprintln(out, "Cancelado.")
+				return nil
 			}
 
-			fmt.Fprintf(out, "Baixando %s...\n", archive.Name)
+			fmt.Fprintf(out, "Baixando %s e verificando SHA-256...\n", archive.Name)
 			if err := client.Install(ctx, archive, checksums, exePath); err != nil {
 				return err
 			}

@@ -128,3 +128,17 @@ func TestVerifyChecksumRejectsTampered(t *testing.T) {
 		t.Fatal("expected checksum mismatch error")
 	}
 }
+
+func TestRequireChecksumsBeforeDownload(t *testing.T) {
+	client := NewClient(DefaultRepo)
+	release := &Release{TagName: "v0.1.0", Assets: []Asset{{Name: client.ArchiveName("v0.1.0")}}}
+	if _, _, err := client.FindAsset(release); err == nil {
+		t.Fatal("accepted a release without checksums")
+	}
+	if err := client.Install(t.Context(), &release.Assets[0], nil, ""); err == nil {
+		t.Fatal("tried installing without a checksum")
+	}
+	if _, err := ExtractBinaryFromTarGz(buildTestTarGz(t, "havn", nil), "havn"); err == nil {
+		t.Fatal("accepted an empty executable")
+	}
+}

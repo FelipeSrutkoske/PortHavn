@@ -13,19 +13,26 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"havn/internal/config"
-	"havn/internal/model"
-	"havn/internal/ports"
-	"havn/internal/tui"
+	"github.com/FelipeSrutkoske/Havn/internal/config"
+	"github.com/FelipeSrutkoske/Havn/internal/model"
+	"github.com/FelipeSrutkoske/Havn/internal/ports"
+	"github.com/FelipeSrutkoske/Havn/internal/selfupdate"
+	"github.com/FelipeSrutkoske/Havn/internal/tui"
 )
 
 // Version, Commit, Date, and Repo can be overridden at build time via -ldflags.
 var (
-	Version = "0.1.0"
+	Version string
 	Commit  = "dev"
 	Date    = ""
 	Repo    = "FelipeSrutkoske/Havn"
 )
+
+func init() {
+	if Version == "" {
+		Version = selfupdate.Version()
+	}
+}
 
 type cliDeps struct {
 	newScanner    func() ports.Scanner

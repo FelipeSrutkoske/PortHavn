@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"havn/internal/model"
+	"github.com/FelipeSrutkoske/Havn/internal/model"
 )
 
 var dockerPortRe = regexp.MustCompile(`(?:(\[?[0-9a-fA-F:\.]+\]?):)?(\d+)(?:-\d+)?->\d+(?:-\d+)?/(tcp|udp)`)

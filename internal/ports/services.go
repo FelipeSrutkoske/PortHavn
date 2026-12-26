@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	"havn/internal/model"
+	"github.com/FelipeSrutkoske/Havn/internal/model"
 )
 
 type serviceMeta struct {

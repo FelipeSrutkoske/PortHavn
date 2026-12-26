@@ -2,42 +2,33 @@
 
 CLI e TUI em Go com **Charmbracelet** (`bubbletea` + `lipgloss`) para descobrir, inspecionar e liberar portas ocupadas sem perder tempo caçando PID no terminal.
 
-## Instalação
+## Instalar e atualizar
 
-### Via script (Linux / macOS — padrão open-source)
+Com Go 1.27 ou superior e Make, execute na raiz do projeto
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/FelipeSrutkoske/Havn/main/install.sh | sh
+```sh
+make install
+havn --version
+havn free 3000
+havn update --check
+havn update
 ```
 
-Opções via variáveis de ambiente (passadas para o `sh` após o pipe):
+O alvo instala em `~/.local/bin`. Inclua a pasta no `PATH` ou escolha outro destino com `make install INSTALL_DIR="$HOME/bin"`. Também é possível usar `go install github.com/FelipeSrutkoske/Havn/cmd/havn@latest` em uma versão publicada com o módulo oficial.
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/FelipeSrutkoske/Havn/main/install.sh | INSTALL_DIR=/usr/local/bin VERSION=v0.1.0 sh
+`havn update` e `havn upgrade` mostram a versão encontrada e pedem confirmação antes da troca. A consulta com `--check` preserva o executável. Use `-y` para confirmar automaticamente, `--force` para reinstalar e `--version v0.2.0` para escolher uma release existente.
+
+Quando há uma release, o Havn baixa o pacote do sistema e da arquitetura atuais, confere o SHA-256 com `checksums.txt` e só então substitui o executável. Se o GitHub informar que ainda não há release no repositório oficial, a CLI consulta o módulo Go e compila a versão encontrada em uma pasta temporária. Essa alternativa exige Go no `PATH`. Falhas de rede, versões explícitas e forks (`--repo` ou `HAVN_REPO`) não acionam a alternativa.
+
+### Instalação por release
+
+Quando houver uma release para Linux ou macOS, o script `install.sh` também instala o pacote com verificação de SHA-256. Exige `curl`, `tar` e `sha256sum` ou `shasum`.
+
+```sh
+sh install.sh
+# Para escolher uma release já publicada
+VERSION=v0.2.0 INSTALL_DIR="$HOME/bin" sh install.sh
 ```
-
-### Via `make install` (build local)
-
-```bash
-make install   # instala em ~/.local/bin/havn
-```
-
-### Via `go install`
-
-```bash
-go install github.com/FelipeSrutkoske/Havn/cmd/havn@latest
-```
-
-## Atualização (`havn update`)
-
-```bash
-havn update           # verifica e atualiza para a última release do GitHub (com SHA-256)
-havn update --check   # apenas verifica se há nova versão
-havn update -y        # atualiza sem pedir confirmação
-havn update --version v0.2.0
-```
-
-> Para apontar para outro fork/repositório: use `--repo owner/repo` ou `HAVN_REPO=owner/repo`.
 
 ## Publicando uma nova release
 

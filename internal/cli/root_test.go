@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"havn/internal/model"
-	"havn/internal/ports"
+	"github.com/FelipeSrutkoske/Havn/internal/model"
+	"github.com/FelipeSrutkoske/Havn/internal/ports"
 )
 
 type stubScanner struct {

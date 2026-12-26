@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"havn/internal/model"
+	"github.com/FelipeSrutkoske/Havn/internal/model"
 )
 
 func TestBuildAndDiffBaseline(t *testing.T) {
