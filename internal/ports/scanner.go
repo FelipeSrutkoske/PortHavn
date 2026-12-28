@@ -13,7 +13,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/FelipeSrutkoske/Havn/internal/model"
+	"github.com/FelipeSrutkoske/PortHavn/internal/model"
 )
 
 // Scanner collects currently listening ports.
@@ -107,7 +107,7 @@ func (s *SystemScanner) Scan(ctx context.Context) (model.Snapshot, error) {
 	}
 
 	if hiddenCount > 0 && warning == "" {
-		warning = fmt.Sprintf("%d porta(s) do sistema sem permissão de PID — use sudo havn para ver tudo", hiddenCount)
+		warning = fmt.Sprintf("%d porta(s) do sistema sem permissão de PID — use sudo porthavn para ver tudo", hiddenCount)
 	}
 
 	SortEntries(entries, model.SortRelevance, false)

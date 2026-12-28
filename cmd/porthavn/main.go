@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/FelipeSrutkoske/Havn/internal/cli"
+	"github.com/FelipeSrutkoske/PortHavn/internal/cli"
 )
 
 func main() {

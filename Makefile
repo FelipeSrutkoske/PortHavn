@@ -1,20 +1,20 @@
-BINARY := havn
+BINARY := porthavn
 INSTALL_DIR ?= $(HOME)/.local/bin
 VERSION ?= $(shell git describe --tags --exact-match 2>/dev/null)
 COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo dev)
 DATE ?= $(shell date -u +"%Y-%m-%dT%H:%M:%SZ")
-REPO ?= FelipeSrutkoske/Havn
+REPO ?= FelipeSrutkoske/PortHavn
 
 LDFLAGS := -s -w \
-	-X github.com/FelipeSrutkoske/Havn/internal/cli.Version=$(VERSION) \
-	-X github.com/FelipeSrutkoske/Havn/internal/cli.Commit=$(COMMIT) \
-	-X github.com/FelipeSrutkoske/Havn/internal/cli.Date=$(DATE) \
-	-X github.com/FelipeSrutkoske/Havn/internal/cli.Repo=$(REPO)
+	-X github.com/FelipeSrutkoske/PortHavn/internal/cli.Version=$(VERSION) \
+	-X github.com/FelipeSrutkoske/PortHavn/internal/cli.Commit=$(COMMIT) \
+	-X github.com/FelipeSrutkoske/PortHavn/internal/cli.Date=$(DATE) \
+	-X github.com/FelipeSrutkoske/PortHavn/internal/cli.Repo=$(REPO)
 
 .PHONY: build install uninstall test vet clean
 
 build:
-	go build -ldflags "$(LDFLAGS)" -o $(BINARY) ./cmd/havn
+	go build -ldflags "$(LDFLAGS)" -o $(BINARY) ./cmd/porthavn
 
 uninstall:
 	rm -f "$(INSTALL_DIR)/$(BINARY)"
@@ -31,10 +31,10 @@ clean:
 install: ## Instalar a CLI no diretório do usuário
 	@mkdir -p "$(INSTALL_DIR)"
 	@set -eu; \
-		echo "Compilando havn..."; \
-		stage=$$(mktemp -d "$(INSTALL_DIR)/.havn-install.XXXXXX"); \
+		echo "Compilando porthavn..."; \
+		stage=$$(mktemp -d "$(INSTALL_DIR)/.porthavn-install.XXXXXX"); \
 		trap 'rm -rf "$$stage"' EXIT; \
-		go build -trimpath -ldflags "$(LDFLAGS)" -o "$$stage/havn" ./cmd/havn; \
-		"$$stage/havn" --version; \
-		mv -f "$$stage/havn" "$(INSTALL_DIR)/havn"; \
-		echo "Instalado em $(INSTALL_DIR)/havn"
+		go build -trimpath -ldflags "$(LDFLAGS)" -o "$$stage/porthavn" ./cmd/porthavn; \
+		"$$stage/porthavn" --version; \
+		mv -f "$$stage/porthavn" "$(INSTALL_DIR)/porthavn"; \
+		echo "Instalado em $(INSTALL_DIR)/porthavn"

@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/FelipeSrutkoske/Havn/internal/model"
+	"github.com/FelipeSrutkoske/PortHavn/internal/model"
 )
 
 type mockScanner struct {

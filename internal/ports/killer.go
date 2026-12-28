@@ -13,7 +13,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/FelipeSrutkoske/Havn/internal/model"
+	"github.com/FelipeSrutkoske/PortHavn/internal/model"
 )
 
 const defaultMaxTreeDepth = 32
@@ -124,7 +124,7 @@ func BuildTargetPlan(entry model.PortEntry, opts KillOptions, inspectTree func(i
 	}
 	if entry.Process.PID == 1 {
 		plan.Action = "blocked"
-		plan.BlockedReason = "recusado: PID 1 (init do sistema) não pode ser encerrado pelo havn"
+		plan.BlockedReason = "recusado: PID 1 (init do sistema) não pode ser encerrado pelo porthavn"
 		return plan
 	}
 	if opts.Force {
@@ -374,7 +374,7 @@ func KillEntry(ctx context.Context, entry model.PortEntry, opts KillOptions) mod
 		}
 	}
 	if pid == 1 {
-		msg := "recusado: PID 1 (init do sistema) não pode ser encerrado pelo havn"
+		msg := "recusado: PID 1 (init do sistema) não pode ser encerrado pelo porthavn"
 		return model.KillResult{
 			Port:     entry.Port,
 			PID:      pid,

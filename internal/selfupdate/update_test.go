@@ -129,7 +129,7 @@ func TestUpdate(t *testing.T) {
 
 func TestDecliningUpdatePreservesBinary(t *testing.T) {
 	testProxy(t, "v0.1.0")
-	dst := filepath.Join(t.TempDir(), "havn")
+	dst := filepath.Join(t.TempDir(), "porthavn")
 	if err := os.WriteFile(dst, []byte("old"), 0755); err != nil {
 		t.Fatal(err)
 	}

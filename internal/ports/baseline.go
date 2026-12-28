@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/FelipeSrutkoske/Havn/internal/model"
+	"github.com/FelipeSrutkoske/PortHavn/internal/model"
 )
 
 // BaselineEntry summarizes a listening service slot saved for cross-session comparison.
@@ -83,9 +83,9 @@ func BaselinePath(projectKey string) string {
 	}
 	sum := sha256.Sum256([]byte(key))
 	shortHash := hex.EncodeToString(sum[:4])
-	dir := filepath.Join(os.TempDir(), "havn-baselines")
+	dir := filepath.Join(os.TempDir(), "porthavn-baselines")
 	if cfgDir, err := os.UserConfigDir(); err == nil && cfgDir != "" {
-		dir = filepath.Join(cfgDir, "havn", "baselines")
+		dir = filepath.Join(cfgDir, "porthavn", "baselines")
 	}
 	return filepath.Join(dir, fmt.Sprintf("%s-%s.json", slug, shortHash))
 }
@@ -305,7 +305,7 @@ func LoadBaselineFrom(path string) (Baseline, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return Baseline{}, fmt.Errorf("nenhuma referência salva em %s (execute 'havn diff save' primeiro)", path)
+			return Baseline{}, fmt.Errorf("nenhuma referência salva em %s (execute 'porthavn diff save' primeiro)", path)
 		}
 		return Baseline{}, err
 	}

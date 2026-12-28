@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/FelipeSrutkoske/Havn/internal/model"
+	"github.com/FelipeSrutkoske/PortHavn/internal/model"
 )
 
 type serviceMeta struct {
@@ -461,9 +461,9 @@ func Classify(entry *model.PortEntry) {
 	if entry.Description == "" {
 		switch {
 		case entry.Process.Unknown && entry.Port >= 32768:
-			entry.Description = "porta efêmera/interna (rode sudo havn p/ ver PID)"
+			entry.Description = "porta efêmera/interna (rode sudo porthavn p/ ver PID)"
 		case entry.Process.Unknown:
-			entry.Description = "processo protegido (rode sudo havn p/ ver PID)"
+			entry.Description = "processo protegido (rode sudo porthavn p/ ver PID)"
 		case entry.Port >= 32768 && entry.Port <= 60999:
 			entry.Description = "porta dinâmica/efêmera alocada pelo processo"
 		case entry.Category == model.CatDev:

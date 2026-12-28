@@ -18,8 +18,8 @@ import (
 )
 
 const (
-	modulePath  = "github.com/FelipeSrutkoske/Havn"
-	commandPath = modulePath + "/cmd/havn"
+	modulePath  = "github.com/FelipeSrutkoske/PortHavn"
+	commandPath = modulePath + "/cmd/porthavn"
 )
 
 // Version returns the same tag or pseudo-version used by go list, including
@@ -53,7 +53,7 @@ func update(ctx context.Context, out, stderr io.Writer, current, dst string, che
 	}
 	// Keep the caller's go.mod, go.work and installation directory out of
 	// the resolution. Respect explicit proxy settings (including offline tests).
-	work, err := os.MkdirTemp("", "havn-query-*")
+	work, err := os.MkdirTemp("", "porthavn-query-*")
 	if err != nil {
 		return err
 	}
@@ -86,7 +86,7 @@ func update(ctx context.Context, out, stderr io.Writer, current, dst string, che
 		return nil
 	}
 	if check {
-		fmt.Fprintf(out, "Atualização disponível: %s -> %s. Execute 'havn update'.\n", current, latest)
+		fmt.Fprintf(out, "Atualização disponível: %s -> %s. Execute 'porthavn update'.\n", current, latest)
 		return nil
 	}
 	if confirm != nil && !confirm(current, latest, dst) {
@@ -95,7 +95,7 @@ func update(ctx context.Context, out, stderr io.Writer, current, dst string, che
 	}
 	// Build on the destination filesystem. Only replace the working binary
 	// once the new command and module version have been verified.
-	stage, err := os.MkdirTemp(filepath.Dir(dst), ".havn-update-*")
+	stage, err := os.MkdirTemp(filepath.Dir(dst), ".porthavn-update-*")
 	if err != nil {
 		return fmt.Errorf("sem acesso ao diretório de instalação de %s: %w", dst, err)
 	}

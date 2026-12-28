@@ -3,7 +3,7 @@ package ports
 import (
 	"testing"
 
-	"github.com/FelipeSrutkoske/Havn/internal/model"
+	"github.com/FelipeSrutkoske/PortHavn/internal/model"
 )
 
 func TestParseSS(t *testing.T) {

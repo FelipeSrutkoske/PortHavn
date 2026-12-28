@@ -7,11 +7,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/FelipeSrutkoske/Havn/internal/updater"
+	"github.com/FelipeSrutkoske/PortHavn/internal/updater"
 )
 
 func TestUpdateFallbackOnlyForMissingOfficialRelease(t *testing.T) {
-	t.Setenv("HAVN_REPO", "")
+	t.Setenv("PORTHAVN_REPO", "")
 	t.Setenv("GOPROXY", "off")
 	t.Setenv("GOMODCACHE", t.TempDir())
 	for _, tc := range []struct {

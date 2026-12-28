@@ -22,7 +22,7 @@ import (
 )
 
 // DefaultRepo is the GitHub repository used for release checks.
-const DefaultRepo = "FelipeSrutkoske/Havn"
+const DefaultRepo = "FelipeSrutkoske/PortHavn"
 
 // ErrNoRelease allows the official CLI to fall back to its Go module on 404.
 var ErrNoRelease = errors.New("nenhuma release encontrada")
@@ -41,7 +41,7 @@ type Asset struct {
 	BrowserDownloadURL string `json:"browser_download_url"`
 }
 
-// Client checks for and installs Havn releases from GitHub.
+// Client checks for and installs PortHavn releases from GitHub.
 type Client struct {
 	APIBase    string // defaults to "https://api.github.com"
 	HTTPClient *http.Client
@@ -62,7 +62,7 @@ func NewClient(repo string) *Client {
 		Repo:       strings.Trim(repo, "/"),
 		OS:         runtime.GOOS,
 		Arch:       runtime.GOARCH,
-		BinaryName: "havn",
+		BinaryName: "porthavn",
 	}
 }
 
@@ -234,7 +234,7 @@ func ExtractBinaryFromTarGz(archive []byte, binaryName string) ([]byte, error) {
 // ReplaceExecutable atomically writes newBinary over destPath.
 func ReplaceExecutable(destPath string, newBinary []byte) error {
 	dir := filepath.Dir(destPath)
-	tmp, err := os.CreateTemp(dir, ".havn-update-*")
+	tmp, err := os.CreateTemp(dir, ".porthavn-update-*")
 	if err != nil {
 		return fmt.Errorf("sem permissão para atualizar em %s (tente sudo ou instale em ~/.local/bin): %w", dir, err)
 	}

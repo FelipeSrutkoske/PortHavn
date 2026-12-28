@@ -13,11 +13,11 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/FelipeSrutkoske/Havn/internal/config"
-	"github.com/FelipeSrutkoske/Havn/internal/model"
-	"github.com/FelipeSrutkoske/Havn/internal/ports"
-	"github.com/FelipeSrutkoske/Havn/internal/selfupdate"
-	"github.com/FelipeSrutkoske/Havn/internal/tui"
+	"github.com/FelipeSrutkoske/PortHavn/internal/config"
+	"github.com/FelipeSrutkoske/PortHavn/internal/model"
+	"github.com/FelipeSrutkoske/PortHavn/internal/ports"
+	"github.com/FelipeSrutkoske/PortHavn/internal/selfupdate"
+	"github.com/FelipeSrutkoske/PortHavn/internal/tui"
 )
 
 // Version, Commit, Date, and Repo can be overridden at build time via -ldflags.
@@ -25,7 +25,7 @@ var (
 	Version string
 	Commit  = "dev"
 	Date    = ""
-	Repo    = "FelipeSrutkoske/Havn"
+	Repo    = "FelipeSrutkoske/PortHavn"
 )
 
 func init() {
@@ -61,7 +61,7 @@ type killErrorJSON struct {
 	Targets []model.PortEntry `json:"targets,omitempty"`
 }
 
-// Execute runs the Havn root command.
+// Execute runs the PortHavn root command.
 func Execute() error {
 	return newRootCmd().Execute()
 }
@@ -79,9 +79,9 @@ func newRootCmdWithDeps(deps cliDeps) *cobra.Command {
 		versionStr += " " + Date
 	}
 	root := &cobra.Command{
-		Use:     "havn [porta]",
+		Use:     "porthavn [porta]",
 		Short:   "Descubra, inspecione e libere portas ocupadas com uma TUI moderna",
-		Long:    "Havn resolve a dor de 'porta ocupada, parando serviço': abre uma TUI em Charmbracelet sem argumentos, ou responde direto com havn <porta> / who / ls / kill / diff / free / wait.",
+		Long:    "PortHavn resolve a dor de 'porta ocupada, parando serviço': abre uma TUI em Charmbracelet sem argumentos, ou responde direto com porthavn <porta> / who / ls / kill / diff / free / wait.",
 		Version: versionStr,
 		Args:    cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -439,7 +439,7 @@ func runInspect(cmd *cobra.Command, deps cliDeps, port int, proto model.Protocol
 				fmt.Fprintf(out, "    comando: %s\n", e.Process.Cmdline)
 			}
 		} else {
-			fmt.Fprintln(out, "    PID protegido pelo sistema (use sudo havn)")
+			fmt.Fprintln(out, "    PID protegido pelo sistema (use sudo porthavn)")
 		}
 
 		if e.Process.DangerWhy != "" {

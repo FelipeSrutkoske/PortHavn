@@ -11,8 +11,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/FelipeSrutkoske/Havn/internal/model"
-	"github.com/FelipeSrutkoske/Havn/internal/ports"
+	"github.com/FelipeSrutkoske/PortHavn/internal/model"
+	"github.com/FelipeSrutkoske/PortHavn/internal/ports"
 )
 
 type fakeScanner struct {
@@ -68,7 +68,7 @@ func TestModelNavigationAndViews(t *testing.T) {
 
 	// Wide view should contain both table and inspector.
 	view := m.View()
-	if !strings.Contains(view, "havn") || !strings.Contains(view, "3000") || !strings.Contains(view, "app-postgres") {
+	if !strings.Contains(view, "porthavn") || !strings.Contains(view, "3000") || !strings.Contains(view, "app-postgres") {
 		t.Fatalf("unexpected wide view output:\n%s", view)
 	}
 
@@ -121,7 +121,7 @@ func TestModelNavigationAndViews(t *testing.T) {
 	m = next.(Model)
 	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'?'}})
 	m = next.(Model)
-	if m.mode != modeHelp || !strings.Contains(m.View(), "Atalhos do Havn") {
+	if m.mode != modeHelp || !strings.Contains(m.View(), "Atalhos do PortHavn") {
 		t.Fatalf("expected help modal content")
 	}
 }
@@ -340,7 +340,7 @@ func TestViewportGeometryInvariant(t *testing.T) {
 	m.applySnapshot(model.Snapshot{
 		Source:    "ss",
 		Timestamp: time.Now(),
-		Warning:   "1 porta(s) do sistema sem permissão de PID — use sudo havn para ver tudo",
+		Warning:   "1 porta(s) do sistema sem permissão de PID — use sudo porthavn para ver tudo",
 		Entries: []model.PortEntry{
 			{
 				Port:        3000,

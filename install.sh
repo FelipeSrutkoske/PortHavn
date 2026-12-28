@@ -1,8 +1,8 @@
 #!/bin/sh
 set -eu
 
-REPO="${HAVN_REPO:-FelipeSrutkoske/Havn}"
-BINARY="havn"
+REPO="${PORTHAVN_REPO:-FelipeSrutkoske/PortHavn}"
+BINARY="porthavn"
 INSTALL_DIR="${INSTALL_DIR:-$HOME/.local/bin}"
 VERSION="${VERSION:-latest}"
 

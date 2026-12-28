@@ -1,4 +1,4 @@
-module github.com/FelipeSrutkoske/Havn
+module github.com/FelipeSrutkoske/PortHavn
 
 go 1.27.0
 

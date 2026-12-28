@@ -6,7 +6,7 @@ import (
 )
 
 func TestConfigLoadSaveToggle(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "havn", "config.json")
+	path := filepath.Join(t.TempDir(), "porthavn", "config.json")
 	cfg := LoadFrom(path)
 	if len(cfg.PinnedPorts) != 0 {
 		t.Fatalf("expected empty default config, got %+v", cfg)

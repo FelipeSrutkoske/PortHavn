@@ -59,16 +59,16 @@ func TestCompareVersions(t *testing.T) {
 }
 
 func TestFetchAndInstallWithChecksum(t *testing.T) {
-	newBin := []byte("#!/bin/sh\necho havn-v0.2.0\n")
-	archiveName := "havn_0.2.0_linux_amd64.tar.gz"
-	archiveBytes := buildTestTarGz(t, "havn", newBin)
+	newBin := []byte("#!/bin/sh\necho porthavn-v0.2.0\n")
+	archiveName := "porthavn_0.2.0_linux_amd64.tar.gz"
+	archiveBytes := buildTestTarGz(t, "porthavn", newBin)
 	sum := sha256.Sum256(archiveBytes)
 	checksumsTxt := []byte(hex.EncodeToString(sum[:]) + "  " + archiveName + "\n")
 
 	var srv *httptest.Server
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
-		case "/repos/FelipeSrutkoske/Havn/releases/latest":
+		case "/repos/FelipeSrutkoske/PortHavn/releases/latest":
 			_ = json.NewEncoder(w).Encode(Release{
 				TagName: "v0.2.0",
 				Assets: []Asset{
@@ -86,7 +86,7 @@ func TestFetchAndInstallWithChecksum(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := NewClient("FelipeSrutkoske/Havn")
+	c := NewClient("FelipeSrutkoske/PortHavn")
 	c.APIBase = srv.URL
 	c.OS = "linux"
 	c.Arch = "amd64"
@@ -104,7 +104,7 @@ func TestFetchAndInstallWithChecksum(t *testing.T) {
 		t.Fatalf("FindAsset: %v", err)
 	}
 
-	dest := filepath.Join(t.TempDir(), "havn")
+	dest := filepath.Join(t.TempDir(), "porthavn")
 	if err := os.WriteFile(dest, []byte("old-binary"), 0o755); err != nil {
 		t.Fatalf("WriteFile old: %v", err)
 	}
@@ -123,7 +123,7 @@ func TestFetchAndInstallWithChecksum(t *testing.T) {
 }
 
 func TestVerifyChecksumRejectsTampered(t *testing.T) {
-	err := VerifyChecksum("havn.tar.gz", []byte("tampered"), []byte("deadbeef  havn.tar.gz\n"))
+	err := VerifyChecksum("porthavn.tar.gz", []byte("tampered"), []byte("deadbeef  porthavn.tar.gz\n"))
 	if err == nil {
 		t.Fatal("expected checksum mismatch error")
 	}
@@ -138,7 +138,7 @@ func TestRequireChecksumsBeforeDownload(t *testing.T) {
 	if err := client.Install(t.Context(), &release.Assets[0], nil, ""); err == nil {
 		t.Fatal("tried installing without a checksum")
 	}
-	if _, err := ExtractBinaryFromTarGz(buildTestTarGz(t, "havn", nil), "havn"); err == nil {
+	if _, err := ExtractBinaryFromTarGz(buildTestTarGz(t, "porthavn", nil), "porthavn"); err == nil {
 		t.Fatal("accepted an empty executable")
 	}
 }

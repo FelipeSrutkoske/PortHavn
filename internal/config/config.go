@@ -15,9 +15,9 @@ type Config struct {
 // Path returns the default config file path.
 func Path() string {
 	if dir, err := os.UserConfigDir(); err == nil && dir != "" {
-		return filepath.Join(dir, "havn", "config.json")
+		return filepath.Join(dir, "porthavn", "config.json")
 	}
-	return filepath.Join(os.TempDir(), "havn-config.json")
+	return filepath.Join(os.TempDir(), "porthavn-config.json")
 }
 
 // Load reads config from disk, returning an empty config if missing.

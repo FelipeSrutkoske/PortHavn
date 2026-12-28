@@ -1,4 +1,4 @@
-# Havn
+# PortHavn
 
 CLI e TUI em Go com **Charmbracelet** (`bubbletea` + `lipgloss`) para descobrir, inspecionar e liberar portas ocupadas sem perder tempo caçando PID no terminal.
 
@@ -8,17 +8,17 @@ Com Go 1.27 ou superior e Make, execute na raiz do projeto
 
 ```sh
 make install
-havn --version
-havn free 3000
-havn update --check
-havn update
+porthavn --version
+porthavn free 3000
+porthavn update --check
+porthavn update
 ```
 
-O alvo instala em `~/.local/bin`. Inclua a pasta no `PATH` ou escolha outro destino com `make install INSTALL_DIR="$HOME/bin"`. Também é possível usar `go install github.com/FelipeSrutkoske/Havn/cmd/havn@latest` em uma versão publicada com o módulo oficial.
+O alvo instala em `~/.local/bin`. Inclua a pasta no `PATH` ou escolha outro destino com `make install INSTALL_DIR="$HOME/bin"`. Também é possível usar `go install github.com/FelipeSrutkoske/PortHavn/cmd/porthavn@latest` em uma versão publicada com o módulo oficial.
 
-`havn update` e `havn upgrade` mostram a versão encontrada e pedem confirmação antes da troca. A consulta com `--check` preserva o executável. Use `-y` para confirmar automaticamente, `--force` para reinstalar e `--version v0.2.0` para escolher uma release existente.
+`porthavn update` e `porthavn upgrade` mostram a versão encontrada e pedem confirmação antes da troca. A consulta com `--check` preserva o executável. Use `-y` para confirmar automaticamente, `--force` para reinstalar e `--version v0.2.0` para escolher uma release existente.
 
-Quando há uma release, o Havn baixa o pacote do sistema e da arquitetura atuais, confere o SHA-256 com `checksums.txt` e só então substitui o executável. Se o GitHub informar que ainda não há release no repositório oficial, a CLI consulta o módulo Go e compila a versão encontrada em uma pasta temporária. Essa alternativa exige Go no `PATH`. Falhas de rede, versões explícitas e forks (`--repo` ou `HAVN_REPO`) não acionam a alternativa.
+Quando há uma release, o PortHavn baixa o pacote do sistema e da arquitetura atuais, confere o SHA-256 com `checksums.txt` e só então substitui o executável. Se o GitHub informar que ainda não há release no repositório oficial, a CLI consulta o módulo Go e compila a versão encontrada em uma pasta temporária. Essa alternativa exige Go no `PATH`. Falhas de rede, versões explícitas e forks (`--repo` ou `PORTHAVN_REPO`) não acionam a alternativa.
 
 ### Instalação por release
 
@@ -44,40 +44,40 @@ git push origin v0.1.0
 ### Modo TUI (interativo)
 
 ```bash
-havn
+porthavn
 ```
 
 Ou já focado em uma porta/categoria:
 
 ```bash
-havn watch 3000
-havn watch --dev
-havn watch --docker
-havn watch --infra --interval 1s
+porthavn watch 3000
+porthavn watch --dev
+porthavn watch --docker
+porthavn watch --infra --interval 1s
 ```
 
 ### Modo CLI (direto no terminal / scripts)
 
 ```bash
-havn 3000                        # atalho para `who 3000`
-havn who 3000                    # mostra resumo da porta
-havn inspect 3000                # exibe detalhes completos (acesso, container, árvore, binário, cmd)
-havn ls                          # lista todas as portas em escuta
-havn ls --dev --tcp              # filtros de categoria e protocolo combináveis
-havn ls --docker                 # apenas containers Docker/Podman
-havn ls --sort mem --desc --user # ordena por memória descendente, ocultando protegidas sem PID
-havn ls --tcp --json             # saída em JSON para scripts
-havn kill 3000                   # SIGTERM com confirmação (ou docker stop)
-havn kill 3000 -9 -y             # SIGKILL sem confirmação
-havn kill 3000 --dry-run         # prévia dos alvos e dependências sem emitir sinais
-havn kill 3000 --tree -y         # encerra o processo e descendentes detectados (requer /proc no Linux)
-havn diff save                   # salva referência local de portas do projeto atual
-havn diff                        # compara portas atuais (novas, ausentes e local -> todas as interfaces)
-havn diff show                   # exibe a referência local salva
-havn diff delete                 # remove a referência local salva
-havn free 3000 -n 5              # próximas 5 portas TCP livres
-havn wait 5432 --until open --timeout 30s
-havn wait 3000 --until free --timeout 15s
+porthavn 3000                        # atalho para `who 3000`
+porthavn who 3000                    # mostra resumo da porta
+porthavn inspect 3000                # exibe detalhes completos (acesso, container, árvore, binário, cmd)
+porthavn ls                          # lista todas as portas em escuta
+porthavn ls --dev --tcp              # filtros de categoria e protocolo combináveis
+porthavn ls --docker                 # apenas containers Docker/Podman
+porthavn ls --sort mem --desc --user # ordena por memória descendente, ocultando protegidas sem PID
+porthavn ls --tcp --json             # saída em JSON para scripts
+porthavn kill 3000                   # SIGTERM com confirmação (ou docker stop)
+porthavn kill 3000 -9 -y             # SIGKILL sem confirmação
+porthavn kill 3000 --dry-run         # prévia dos alvos e dependências sem emitir sinais
+porthavn kill 3000 --tree -y         # encerra o processo e descendentes detectados (requer /proc no Linux)
+porthavn diff save                   # salva referência local de portas do projeto atual
+porthavn diff                        # compara portas atuais (novas, ausentes e local -> todas as interfaces)
+porthavn diff show                   # exibe a referência local salva
+porthavn diff delete                 # remove a referência local salva
+porthavn free 3000 -n 5              # próximas 5 portas TCP livres
+porthavn wait 5432 --until open --timeout 30s
+porthavn wait 3000 --until free --timeout 15s
 ```
 
 ## Atalhos da TUI
@@ -94,7 +94,7 @@ havn wait 3000 --until free --timeout 15s
 | `b` | Comparar portas com a referência local salva (`s` salvar, `d` remover) |
 | `x` / `delete` | Parar processo (`SIGTERM`) ou container (`docker stop`) com confirmação |
 | `X` / `K` | Forçar encerramento (`SIGKILL` / `docker kill`) |
-| `f` | Fixar / desafixar porta na watchlist (`~/.config/havn/config.json`) |
+| `f` | Fixar / desafixar porta na watchlist (`~/.config/porthavn/config.json`) |
 | `c` / `C` / `Y` | Copiar URL / comando / PID (`pbcopy`, `wl-copy`, `xclip`, `xsel` ou `OSC52`) |
 | `n` | Encontrar próximas portas livres (navegar, copiar, fixar ou ajustar faixa) |
 | `s` / `S` | Trocar campo / inverter ordenação |

@@ -12,8 +12,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/FelipeSrutkoske/Havn/internal/selfupdate"
-	"github.com/FelipeSrutkoske/Havn/internal/updater"
+	"github.com/FelipeSrutkoske/PortHavn/internal/selfupdate"
+	"github.com/FelipeSrutkoske/PortHavn/internal/updater"
 )
 
 func newUpdateCmd() *cobra.Command {
@@ -33,13 +33,13 @@ func updateCommand(clientFor func(string) *updater.Client) *cobra.Command {
 		Use:     "update",
 		Args:    cobra.NoArgs,
 		Aliases: []string{"self-update", "upgrade"},
-		Short:   "Verifica e atualiza o Havn para a versão mais recente",
+		Short:   "Verifica e atualiza o PortHavn para a versão mais recente",
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cmd.SilenceUsage = true
 			out := cmd.OutOrStdout()
 			repo := flagRepo
 			if repo == "" {
-				repo = os.Getenv("HAVN_REPO")
+				repo = os.Getenv("PORTHAVN_REPO")
 			}
 			if repo == "" {
 				repo = Repo
@@ -49,7 +49,7 @@ func updateCommand(clientFor func(string) *updater.Client) *cobra.Command {
 				if flagYes {
 					return true
 				}
-				fmt.Fprintf(out, "Atualizar havn: %s → %s\nDestino: %s\nContinuar? [s/N]: ", current, latest, dest)
+				fmt.Fprintf(out, "Atualizar porthavn: %s → %s\nDestino: %s\nContinuar? [s/N]: ", current, latest, dest)
 				ans, _ := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
 				switch strings.TrimSpace(strings.ToLower(ans)) {
 				case "s", "sim", "y", "yes":
@@ -114,7 +114,7 @@ func updateCommand(clientFor func(string) *updater.Client) *cobra.Command {
 			if err := client.Install(ctx, archive, checksums, exePath); err != nil {
 				return err
 			}
-			fmt.Fprintf(out, "Havn atualizado para %s (%s).\n", rel.TagName, exePath)
+			fmt.Fprintf(out, "PortHavn atualizado para %s (%s).\n", rel.TagName, exePath)
 			return nil
 		},
 	}

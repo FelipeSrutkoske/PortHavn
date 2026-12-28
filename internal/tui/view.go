@@ -9,7 +9,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 
-	"github.com/FelipeSrutkoske/Havn/internal/model"
+	"github.com/FelipeSrutkoske/PortHavn/internal/model"
 )
 
 const wideLayoutMinWidth = 110
@@ -24,7 +24,7 @@ var userHomeDir = func() string {
 
 func (m Model) View() string {
 	if m.width == 0 || m.height == 0 {
-		return "Carregando havn..."
+		return "Carregando porthavn..."
 	}
 
 	var sections []string
@@ -86,7 +86,7 @@ func (m Model) placeOverlay(modal string) string {
 }
 
 func (m Model) renderHeader() string {
-	left := " " + m.theme.brand.Render("havn")
+	left := " " + m.theme.brand.Render("porthavn")
 
 	statusText := "● ao vivo"
 	statusStyle := m.theme.liveDot
@@ -756,7 +756,7 @@ func (m Model) formatDetails(e model.PortEntry, width int) string {
 		}
 	} else {
 		lines = append(lines, m.theme.warn.Render("PID protegido pelo sistema."))
-		lines = append(lines, m.theme.muted.Render("Rode: sudo havn"))
+		lines = append(lines, m.theme.muted.Render("Rode: sudo porthavn"))
 	}
 
 	if e.Process.Cmdline != "" {
@@ -1168,7 +1168,7 @@ func (m Model) renderHelpModal() string {
 	end := minInt(scroll+maxRows, len(rows))
 
 	var b strings.Builder
-	b.WriteString(m.theme.bright.Render("Atalhos do Havn"))
+	b.WriteString(m.theme.bright.Render("Atalhos do PortHavn"))
 	b.WriteString("\n\n")
 	for _, r := range rows[scroll:end] {
 		desc := truncateText(r[1], maxInt(contentW-keyW-1, 8))

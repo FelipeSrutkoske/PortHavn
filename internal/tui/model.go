@@ -14,9 +14,9 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/FelipeSrutkoske/Havn/internal/config"
-	"github.com/FelipeSrutkoske/Havn/internal/model"
-	"github.com/FelipeSrutkoske/Havn/internal/ports"
+	"github.com/FelipeSrutkoske/PortHavn/internal/config"
+	"github.com/FelipeSrutkoske/PortHavn/internal/model"
+	"github.com/FelipeSrutkoske/PortHavn/internal/ports"
 )
 
 type viewMode int
@@ -87,7 +87,7 @@ type freePortsMsg struct {
 	ports []int
 }
 
-// Model is the Bubble Tea state for Havn.
+// Model is the Bubble Tea state for PortHavn.
 type Model struct {
 	theme    theme
 	scanner  ports.Scanner
@@ -148,7 +148,7 @@ type Model struct {
 	scanSeq  uint64
 }
 
-// New creates a new Havn TUI model.
+// New creates a new PortHavn TUI model.
 func New(opts Options) Model {
 	if opts.Scanner == nil {
 		opts.Scanner = ports.NewSystemScanner()
@@ -199,7 +199,7 @@ func New(opts Options) Model {
 	}
 }
 
-// Run starts the interactive Havn TUI program.
+// Run starts the interactive PortHavn TUI program.
 func Run(opts Options) error {
 	m := New(opts)
 	p := tea.NewProgram(m, tea.WithAltScreen())

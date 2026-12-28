@@ -1,6 +1,6 @@
 version: 2
 
-project_name: havn
+project_name: porthavn
 
 before:
   hooks:
@@ -8,9 +8,9 @@ before:
     - go test ./...
 
 builds:
-  - id: havn
-    main: ./cmd/havn
-    binary: havn
+  - id: porthavn
+    main: ./cmd/porthavn
+    binary: porthavn
     env:
       - CGO_ENABLED=0
     goos:
@@ -21,10 +21,10 @@ builds:
       - arm64
     ldflags:
       - -s -w
-      - -X github.com/FelipeSrutkoske/Havn/internal/cli.Version={{.Tag}}
-      - -X github.com/FelipeSrutkoske/Havn/internal/cli.Commit={{.ShortCommit}}
-      - -X github.com/FelipeSrutkoske/Havn/internal/cli.Date={{.Date}}
-      - -X github.com/FelipeSrutkoske/Havn/internal/cli.Repo={{.Env.GITHUB_REPOSITORY}}
+      - -X github.com/FelipeSrutkoske/PortHavn/internal/cli.Version={{.Tag}}
+      - -X github.com/FelipeSrutkoske/PortHavn/internal/cli.Commit={{.ShortCommit}}
+      - -X github.com/FelipeSrutkoske/PortHavn/internal/cli.Date={{.Date}}
+      - -X github.com/FelipeSrutkoske/PortHavn/internal/cli.Repo={{.Env.GITHUB_REPOSITORY}}
 
 archives:
   - id: default
