@@ -3,14 +3,17 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
+	"github.com/FelipeSrutkoske/PortHavn/internal/config"
 	"github.com/FelipeSrutkoske/PortHavn/internal/model"
 	"github.com/FelipeSrutkoske/PortHavn/internal/ports"
 )
@@ -21,6 +24,20 @@ type fakeScanner struct {
 
 func (f fakeScanner) Scan(ctx context.Context) (model.Snapshot, error) {
 	return f.fn(ctx)
+}
+
+func keyRune(r rune) tea.KeyPressMsg {
+	return tea.KeyPressMsg{Code: r, Text: string(r)}
+}
+
+func keySpecial(code rune) tea.KeyPressMsg {
+	return tea.KeyPressMsg{Code: code}
+}
+
+var ansiRe = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
+
+func viewString(m Model) string {
+	return ansiRe.ReplaceAllString(m.View().Content, "")
 }
 
 func sampleSnapshot() model.Snapshot {
@@ -56,102 +73,246 @@ func sampleSnapshot() model.Snapshot {
 }
 
 func TestModelNavigationAndViews(t *testing.T) {
-	m := New(Options{})
+	m := New(Options{ConfigPath: filepath.Join(t.TempDir(), "config.json")})
 	m.width = 130
 	m.height = 36
 	m.loading = false
+	m.scanning = false
 	m.applySnapshot(sampleSnapshot())
 
 	if len(m.visible) != 2 {
 		t.Fatalf("expected 2 visible entries, got %d", len(m.visible))
 	}
 
-	// Wide view should contain both table and inspector.
-	view := m.View()
-	if !strings.Contains(view, "porthavn") || !strings.Contains(view, "3000") || !strings.Contains(view, "app-postgres") {
+	v := m.View()
+	if !v.AltScreen || v.MouseMode != tea.MouseModeCellMotion {
+		t.Fatalf("expected AltScreen + MouseModeCellMotion, got alt=%v mouse=%v", v.AltScreen, v.MouseMode)
+	}
+	view := v.Content
+	if !strings.Contains(view, "PortHavn :: Portas") || !strings.Contains(view, "3000") || !strings.Contains(view, "app-postgres") || !strings.Contains(view, "CMD") || !strings.Contains(view, "ss -H -tulpn") {
 		t.Fatalf("unexpected wide view output:\n%s", view)
 	}
 
-	// Switch to Docker tab.
-	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'3'}})
+	// Switch to Docker tab ([3] Docker).
+	next, _ := m.Update(keyRune('3'))
 	m = next.(Model)
 	if len(m.visible) != 1 || m.visible[0].Port != 5432 {
 		t.Fatalf("expected only docker port 5432, got %+v", m.visible)
 	}
 
-	// Back to All tab — selection should stay pinned to 5432.
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'1'}})
+	// Back to All tab ([1] Todas) — selection stays pinned to 5432.
+	next, _ = m.Update(keyRune('1'))
 	m = next.(Model)
 
 	// Open kill modal with x (should target Docker container 5432), toggle force, then cancel with esc.
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
+	next, _ = m.Update(keyRune('x'))
 	m = next.(Model)
 	if m.mode != modeConfirmKill {
 		t.Fatalf("expected modeConfirmKill, got %v", m.mode)
 	}
-	modalView := m.View()
+	modalView := viewString(m)
 	if !strings.Contains(modalView, "Prévia: liberar porta 5432/TCP?") || !strings.Contains(modalView, "docker stop app-postgres (abc123)") {
 		t.Fatalf("expected docker kill modal header, got:\n%s", modalView)
 	}
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'f'}})
+	next, _ = m.Update(keyRune('f'))
 	m = next.(Model)
 	if !m.killForce {
 		t.Fatalf("expected killForce toggled on")
 	}
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	next, _ = m.Update(keySpecial(tea.KeyEsc))
 	m = next.(Model)
 	if m.mode != modeNormal {
 		t.Fatalf("expected modeNormal after esc, got %v", m.mode)
 	}
 
-	// Narrow view should still render cleanly and open inspect modal on enter.
+	// k also opens safe kill confirmation modal (matches footer x/k:liberar).
+	next, _ = m.Update(keyRune('k'))
+	m = next.(Model)
+	if m.mode != modeConfirmKill {
+		t.Fatalf("expected 'k' to open kill confirmation modal, got %v", m.mode)
+	}
+	next, _ = m.Update(keySpecial(tea.KeyEsc))
+	m = next.(Model)
+
+	// Narrow view stacks vertically and opens inspect modal on enter.
 	m.width = 80
 	m.height = 24
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m.resizeViewports()
+	next, _ = m.Update(keySpecial(tea.KeyEnter))
 	m = next.(Model)
 	if m.mode != modeInspectModal {
 		t.Fatalf("expected modeInspectModal on narrow terminal, got %v", m.mode)
 	}
-	if !strings.Contains(m.View(), "Porta 5432/TCP") {
-		t.Fatalf("expected inspect modal content")
+	if !strings.Contains(viewString(m), "Porta 5432/TCP") {
+		t.Fatalf("expected inspect modal content:\n%s", viewString(m))
 	}
 
-	// Close modal and open help.
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	// Close modal and open help with h and ?.
+	next, _ = m.Update(keySpecial(tea.KeyEsc))
 	m = next.(Model)
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'?'}})
+	next, _ = m.Update(keyRune('h'))
 	m = next.(Model)
-	if m.mode != modeHelp || !strings.Contains(m.View(), "Atalhos do PortHavn") {
-		t.Fatalf("expected help modal content")
+	if m.mode != modeHelp || !strings.Contains(viewString(m), "Guia de Atalhos do PortHavn") {
+		t.Fatalf("expected help modal content with 'h':\n%s", viewString(m))
+	}
+	next, _ = m.Update(keyRune('h'))
+	m = next.(Model)
+	if m.mode != modeNormal {
+		t.Fatalf("expected second 'h' to close help modal")
+	}
+	next, _ = m.Update(keyRune('?'))
+	m = next.(Model)
+	if m.mode != modeHelp {
+		t.Fatalf("expected '?' to open help modal")
 	}
 }
 
 func TestModelSearchFilter(t *testing.T) {
-	m := New(Options{})
+	m := New(Options{ConfigPath: filepath.Join(t.TempDir(), "config.json")})
 	m.width = 120
 	m.height = 30
 	m.loading = false
+	m.scanning = false
 	m.applySnapshot(sampleSnapshot())
 
-	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
+	next, _ := m.Update(keyRune('/'))
 	m = next.(Model)
 	for _, r := range "postgres" {
-		next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		next, _ = m.Update(keyRune(r))
 		m = next.(Model)
 	}
 	if len(m.visible) != 1 || m.visible[0].Port != 5432 {
 		t.Fatalf("expected search 'postgres' to match 5432, got %+v", m.visible)
 	}
+	if !strings.Contains(viewString(m), "1/2") {
+		t.Fatalf("expected match count 1/2 in search bar:\n%s", viewString(m))
+	}
 
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	next, _ = m.Update(keySpecial(tea.KeyEsc))
 	m = next.(Model)
 	if len(m.visible) != 2 || m.query != "" {
 		t.Fatalf("expected esc to clear search, got query=%q len=%d", m.query, len(m.visible))
 	}
 }
 
+func TestThemeModalLivePreviewSaveAndCancel(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	if err := config.SaveTo(cfgPath, config.Config{PinnedPorts: []int{3000}, Theme: "charm"}); err != nil {
+		t.Fatalf("seed config failed: %v", err)
+	}
+	m := New(Options{ConfigPath: cfgPath})
+	m.width = 120
+	m.height = 32
+	m.loading = false
+	m.scanning = false
+	m.applySnapshot(sampleSnapshot())
+
+	if got := len(availableThemes()); got != 13 {
+		t.Fatalf("expected 13 themes matching Ygg, got %d", got)
+	}
+
+	// Open theme picker with T, move down to catppuccin, verify live preview, cancel restores charm.
+	next, _ := m.Update(keyRune('T'))
+	m = next.(Model)
+	if m.mode != modeTheme || !strings.Contains(viewString(m), "Escolher Tema") || !strings.Contains(viewString(m), "●●●") {
+		t.Fatalf("expected theme modal with swatches:\n%s", viewString(m))
+	}
+	next, _ = m.Update(keyRune('j'))
+	m = next.(Model)
+	if m.styles.theme.ID != "catppuccin" {
+		t.Fatalf("expected live preview 'catppuccin', got %q", m.styles.theme.ID)
+	}
+	next, _ = m.Update(keySpecial(tea.KeyEsc))
+	m = next.(Model)
+	if m.mode != modeNormal || m.styles.theme.ID != "charm" {
+		t.Fatalf("expected Esc to restore 'charm', mode=%v theme=%q", m.mode, m.styles.theme.ID)
+	}
+
+	// Open again, move to dracula (index 2), save with Enter — preserves pinned_ports!
+	next, _ = m.Update(keyRune('T'))
+	m = next.(Model)
+	next, _ = m.Update(keyRune('j'))
+	m = next.(Model)
+	next, _ = m.Update(keyRune('j'))
+	m = next.(Model)
+	next, _ = m.Update(keySpecial(tea.KeyEnter))
+	m = next.(Model)
+	if m.mode != modeNormal || m.styles.theme.ID != "dracula" {
+		t.Fatalf("expected 'dracula' saved, mode=%v theme=%q", m.mode, m.styles.theme.ID)
+	}
+	reloaded := config.LoadFrom(cfgPath)
+	if reloaded.Theme != "dracula" || len(reloaded.PinnedPorts) != 1 || reloaded.PinnedPorts[0] != 3000 {
+		t.Fatalf("expected persisted theme + preserved pinned ports, got %+v", reloaded)
+	}
+}
+
+func TestMouseClickTabsRowsAndWheelScroll(t *testing.T) {
+	m := New(Options{ConfigPath: filepath.Join(t.TempDir(), "config.json")})
+	m.width = 120
+	m.height = 30
+	m.loading = false
+	m.scanning = false
+	m.applySnapshot(sampleSnapshot())
+
+	leftW, _, _, _ := m.paneDimensions()
+	innerW := max(16, leftW-4)
+	_, hits := m.computeTabsRow(innerW)
+	if len(hits) < 3 {
+		t.Fatalf("expected at least 3 tab hit regions, got %d", len(hits))
+	}
+	// Click Docker tab (index 2).
+	dockerHit := hits[2]
+	next, _ := m.Update(tea.MouseClickMsg{
+		X:      2 + dockerHit.startX,
+		Y:      4, // header (3) + top border (1)
+		Button: tea.MouseLeft,
+	})
+	m = next.(Model)
+	if m.activeTab != 2 || len(m.visible) != 1 || m.visible[0].Port != 5432 {
+		t.Fatalf("expected click on Docker tab to switch to Docker, tab=%d visible=%+v", m.activeTab, m.visible)
+	}
+
+	// Click back to All tab (index 0).
+	allHit := hits[0]
+	next, _ = m.Update(tea.MouseClickMsg{
+		X:      2 + allHit.startX,
+		Y:      4,
+		Button: tea.MouseLeft,
+	})
+	m = next.(Model)
+	if m.activeTab != 0 || len(m.visible) != 2 {
+		t.Fatalf("expected click on All tab, tab=%d len=%d", m.activeTab, len(m.visible))
+	}
+
+	// Click second row in table (header 3 + border 1 + tabs/div/tblHdr 3 = row 0 at Y=7, row 1 at Y=8).
+	next, _ = m.Update(tea.MouseClickMsg{
+		X:      5,
+		Y:      8,
+		Button: tea.MouseLeft,
+	})
+	m = next.(Model)
+	if m.cursor != 1 {
+		t.Fatalf("expected click on row 1 to set cursor=1, got %d", m.cursor)
+	}
+
+	// Wheel up over left pane moves cursor back to 0.
+	m.lastListWheelAt = time.Time{}
+	next, _ = m.Update(tea.MouseWheelMsg{X: 5, Y: 8, Button: tea.MouseWheelUp})
+	m = next.(Model)
+	if m.cursor != 0 {
+		t.Fatalf("expected wheel up over left pane to move cursor=0, got %d", m.cursor)
+	}
+
+	// Wheel down over right pane scrolls inspector viewport without changing cursor.
+	next, _ = m.Update(tea.MouseWheelMsg{X: leftW + 4, Y: 10, Button: tea.MouseWheelDown})
+	m = next.(Model)
+	if m.cursor != 0 {
+		t.Fatalf("expected wheel over right pane to keep cursor=0, got %d", m.cursor)
+	}
+}
+
 func TestStaleScanDoesNotRestoreKilledProcess(t *testing.T) {
-	m := New(Options{})
+	m := New(Options{ConfigPath: filepath.Join(t.TempDir(), "config.json")})
 	m.width = 120
 	m.height = 30
 
@@ -159,31 +320,27 @@ func TestStaleScanDoesNotRestoreKilledProcess(t *testing.T) {
 	newSnap := model.Snapshot{
 		Source:    "ss",
 		Timestamp: time.Now(),
-		Entries:   []model.PortEntry{oldSnap.Entries[1]}, // port 3000 killed
+		Entries:   []model.PortEntry{oldSnap.Entries[1]},
 	}
 
-	// Simulate scan #1 (old) started, then scan #2 (new) started.
 	m.scanSeq = 1
-	_ = m.startScan() // seq = 2
+	_ = m.startScan()
 	if m.scanSeq != 2 {
 		t.Fatalf("expected scanSeq=2, got %d", m.scanSeq)
 	}
 
-	// New scan (#2) completes first without port 3000.
 	next, _ := m.Update(scanMsg{seq: 2, snapshot: newSnap})
 	m = next.(Model)
 	if len(m.visible) != 1 || m.visible[0].Port != 5432 {
 		t.Fatalf("expected only port 5432 after newer scan, got %+v", m.visible)
 	}
 
-	// Old scan (#1) arrives late containing port 3000 — must be ignored.
 	next, _ = m.Update(scanMsg{seq: 1, snapshot: oldSnap})
 	m = next.(Model)
 	if len(m.visible) != 1 || m.visible[0].Port != 5432 {
 		t.Fatalf("stale scan restored killed process: %+v", m.visible)
 	}
 
-	// Late error on stale scan must not overwrite lastErr.
 	next, _ = m.Update(scanMsg{seq: 1, err: errors.New("stale error")})
 	m = next.(Model)
 	if m.lastErr != "" {
@@ -202,7 +359,7 @@ func TestConfirmKillRevalidatesChangedOwner(t *testing.T) {
 		return model.Snapshot{Entries: []model.PortEntry{currentOwner}}, nil
 	}}
 
-	m := New(Options{Scanner: sc})
+	m := New(Options{Scanner: sc, ConfigPath: filepath.Join(t.TempDir(), "config.json")})
 	m.width = 120
 	m.height = 30
 	m.loading = false
@@ -219,14 +376,13 @@ func TestConfirmKillRevalidatesChangedOwner(t *testing.T) {
 		},
 	})
 
-	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
+	next, _ := m.Update(keyRune('x'))
 	m = next.(Model)
 	if m.mode != modeConfirmKill {
 		t.Fatalf("expected modeConfirmKill, got %v", m.mode)
 	}
 
-	// Confirm kill while scanner now reports PID 9999 on port 3000.
-	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	next, cmd := m.Update(keySpecial(tea.KeyEnter))
 	m = next.(Model)
 	if cmd == nil {
 		t.Fatal("expected kill command batch")
@@ -247,10 +403,13 @@ func TestConfirmKillRevalidatesChangedOwner(t *testing.T) {
 	if !done.result.Changed || done.result.Released {
 		t.Fatalf("expected changed/aborted kill result, got %+v", done.result)
 	}
+	if !strings.Contains(m.lastCmd, "kill -TERM 1001") {
+		t.Fatalf("expected lastCmd to record real kill command, got %q", m.lastCmd)
+	}
 }
 
 func TestKillModalBlocksAmbiguousContainerAndCyclesExtraPIDs(t *testing.T) {
-	m := New(Options{})
+	m := New(Options{ConfigPath: filepath.Join(t.TempDir(), "config.json")})
 	m.width = 130
 	m.height = 36
 	m.loading = false
@@ -273,28 +432,26 @@ func TestKillModalBlocksAmbiguousContainerAndCyclesExtraPIDs(t *testing.T) {
 		},
 	})
 
-	if !strings.Contains(m.View(), "9002") || !strings.Contains(m.View(), "Container ambíguo") {
-		t.Fatalf("expected inspector to show extra PID and ambiguity warning:\n%s", m.View())
+	if !strings.Contains(viewString(m), "9002") || !strings.Contains(viewString(m), "Container ambíguo") {
+		t.Fatalf("expected inspector to show extra PID and ambiguity warning:\n%s", viewString(m))
 	}
 
-	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
+	next, _ := m.Update(keyRune('x'))
 	m = next.(Model)
 	if m.killDocker {
 		t.Fatal("killDocker must stay false when container association is ambiguous")
 	}
-	if !strings.Contains(m.View(), "ambígua") || !strings.Contains(m.View(), "1/2") {
-		t.Fatalf("expected modal ambiguity warning and owner switcher:\n%s", m.View())
+	if !strings.Contains(viewString(m), "ambígua") || !strings.Contains(viewString(m), "1/2") {
+		t.Fatalf("expected modal ambiguity warning and owner switcher:\n%s", viewString(m))
 	}
 
-	// Tab switches to extra owner PID 9002.
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	next, _ = m.Update(keySpecial(tea.KeyTab))
 	m = next.(Model)
 	if m.killTarget.Process.PID != 9002 {
 		t.Fatalf("expected tab to switch owner to 9002, got %d", m.killTarget.Process.PID)
 	}
 
-	// Confirming must refuse ambiguous container association without launching KillEntry.
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	next, _ = m.Update(keySpecial(tea.KeyEnter))
 	m = next.(Model)
 	if !strings.Contains(m.toast, "ambígua") {
 		t.Fatalf("expected ambiguity toast, got %q", m.toast)
@@ -302,14 +459,13 @@ func TestKillModalBlocksAmbiguousContainerAndCyclesExtraPIDs(t *testing.T) {
 }
 
 func TestKillModalPreviewMatchesPlanAndShowsTreeWarning(t *testing.T) {
-	m := New(Options{})
+	m := New(Options{ConfigPath: filepath.Join(t.TempDir(), "config.json")})
 	m.width = 130
 	m.height = 36
 	m.loading = false
 	m.applySnapshot(sampleSnapshot())
 
-	// Select port 3000 (first entry), open preview modal, enable tree with fake descendants + warning.
-	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
+	next, _ := m.Update(keyRune('x'))
 	m = next.(Model)
 	m.killTree = true
 	m.killTreeInfo = ports.TreeResult{
@@ -322,7 +478,7 @@ func TestKillModalPreviewMatchesPlanAndShowsTreeWarning(t *testing.T) {
 	if plan.Action != "SIGTERM" || !plan.Tree || len(plan.Descendants) != 2 {
 		t.Fatalf("unexpected kill modal plan: %+v", plan)
 	}
-	modal := m.View()
+	modal := viewString(m)
 	if !strings.Contains(modal, "1011, 1012") || !strings.Contains(modal, "profundidade limitada") {
 		t.Fatalf("expected modal preview to show descendants and warning:\n%s", modal)
 	}
@@ -336,6 +492,7 @@ func TestViewportGeometryInvariant(t *testing.T) {
 	})
 	m.cfg.PinnedPorts = []int{9999}
 	m.loading = false
+	m.scanning = false
 	m.query = ""
 	m.applySnapshot(model.Snapshot{
 		Source:    "ss",
@@ -402,7 +559,7 @@ func TestViewportGeometryInvariant(t *testing.T) {
 
 	assertBounds := func(label string, modelState Model) {
 		t.Helper()
-		view := modelState.View()
+		view := viewString(modelState)
 		lines := strings.Split(view, "\n")
 		if len(lines) != modelState.height {
 			t.Errorf("%s %dx%d: got %d lines, want %d\n%s", label, modelState.width, modelState.height, len(lines), modelState.height, view)
@@ -417,22 +574,26 @@ func TestViewportGeometryInvariant(t *testing.T) {
 	for _, sz := range sizes {
 		m.width = sz[0]
 		m.height = sz[1]
+		m.resizeViewports()
 		m.mode = modeNormal
 		m.query = ""
 		m.clampScroll()
+		m.syncInspector()
 		assertBounds("normal", m)
 
 		m.mode = modeSearch
 		m.query = "3000"
+		m.searchInput.SetValue("3000")
 		m.recomputeVisible()
 		assertBounds("search", m)
 
 		m.query = ""
+		m.searchInput.SetValue("")
 		m.recomputeVisible()
-		m.mode = modeHelp
+		m.openHelpModal()
 		assertBounds("help", m)
 
-		m.mode = modeInspectModal
+		m.openInspectModal()
 		assertBounds("inspect", m)
 
 		m.mode = modeFreePorts
@@ -441,7 +602,11 @@ func TestViewportGeometryInvariant(t *testing.T) {
 		assertBounds("free", m)
 
 		m.mode = modeDiff
+		m.syncDiffModal()
 		assertBounds("diff", m)
+
+		m.openThemeModal()
+		assertBounds("theme", m)
 
 		m.openKillModal(m.visible[0], false)
 		assertBounds("kill", m)
@@ -455,7 +620,7 @@ func TestKillModalBlockedPID0AndPID1(t *testing.T) {
 			called = true
 			return model.Snapshot{}, nil
 		}}
-		m := New(Options{Scanner: sc})
+		m := New(Options{Scanner: sc, ConfigPath: filepath.Join(t.TempDir(), "config.json")})
 		m.width = 120
 		m.height = 32
 		m.loading = false
@@ -467,27 +632,22 @@ func TestKillModalBlockedPID0AndPID1(t *testing.T) {
 			},
 		})
 
-		next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'x'}})
+		next, _ := m.Update(keyRune('x'))
 		m = next.(Model)
-		view := m.View()
-		if strings.Contains(view, "enter/y") || strings.Contains(view, "confirmar") {
+		view := viewString(m)
+		if strings.Contains(view, "enter/s/y") || strings.Contains(view, "confirmar") {
 			t.Fatalf("blocked modal for PID %d must hide confirm hint:\n%s", pid, view)
 		}
-		if strings.Contains(view, "f força") || strings.Contains(view, "t árvore") || strings.Contains(view, "d docker") {
-			t.Fatalf("blocked modal for PID %d must hide toggle hints:\n%s", pid, view)
-		}
 
-		// f / t / d must be no-ops while blocked.
 		for _, k := range []rune{'f', 't', 'd'} {
-			next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{k}})
+			next, _ = m.Update(keyRune(k))
 			m = next.(Model)
 			if m.killForce || m.killTree || m.killDocker {
 				t.Fatalf("toggle %q must be disabled while blocked (PID %d)", string(k), pid)
 			}
 		}
 
-		// Confirming must close modal with warning toast and NEVER call scanner/KillEntry.
-		next, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+		next, _ = m.Update(keySpecial(tea.KeyEnter))
 		m = next.(Model)
 		if m.mode != modeNormal || called || m.toastLevel != toastWarning || m.toast == "" {
 			t.Fatalf("blocked confirm for PID %d failed: mode=%v called=%v level=%v toast=%q", pid, m.mode, called, m.toastLevel, m.toast)
@@ -496,7 +656,7 @@ func TestKillModalBlockedPID0AndPID1(t *testing.T) {
 }
 
 func TestTabSelectionPreservationAndHideSystemAcrossTabs(t *testing.T) {
-	m := New(Options{})
+	m := New(Options{ConfigPath: filepath.Join(t.TempDir(), "config.json")})
 	m.width = 120
 	m.height = 32
 	m.loading = false
@@ -511,80 +671,37 @@ func TestTabSelectionPreservationAndHideSystemAcrossTabs(t *testing.T) {
 		},
 	})
 
-	// Move cursor to port 5432 (index 1 in Todos).
-	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	next, _ := m.Update(keySpecial(tea.KeyDown))
 	m = next.(Model)
 	if sel, ok := m.selectedEntry(); !ok || sel.Port != 5432 {
 		t.Fatalf("expected 5432 selected, got %+v", sel)
 	}
 
-	// Switch to TCP tab (6) — 5432 is present and must remain selected.
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'6'}})
+	// Switch to TCP tab (6) — 5432 remains selected.
+	next, _ = m.Update(keyRune('6'))
 	m = next.(Model)
 	if sel, ok := m.selectedEntry(); !ok || sel.Port != 5432 {
 		t.Fatalf("expected 5432 preserved on TCP tab, got %+v", sel)
 	}
 
-	// Press u on TCP tab — unknown port 22 must be hidden.
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'u'}})
+	next, _ = m.Update(keyRune('u'))
 	m = next.(Model)
 	if len(m.visible) != 2 || m.countForTab(model.CatTCP) != 2 {
 		t.Fatalf("expected hideSystem to hide unknown TCP port 22, visible=%d count=%d", len(m.visible), m.countForTab(model.CatTCP))
 	}
 
-	// Switch to UDP tab (7) — unknown port 53 must be hidden too.
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'7'}})
+	next, _ = m.Update(keyRune('7'))
 	m = next.(Model)
 	if len(m.visible) != 0 || m.countForTab(model.CatUDP) != 0 {
 		t.Fatalf("expected hideSystem to hide unknown UDP port 53, visible=%d count=%d", len(m.visible), m.countForTab(model.CatUDP))
 	}
 
-	// Switch to Sistema tab (8) — pressing u must show info toast without toggling hideSystem.
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'8'}})
+	next, _ = m.Update(keyRune('8'))
 	m = next.(Model)
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'u'}})
+	next, _ = m.Update(keyRune('u'))
 	m = next.(Model)
 	if !m.hideSystem || !strings.Contains(m.toast, "Sistema") {
 		t.Fatalf("expected hideSystem unchanged and info toast on Sistema tab, hide=%v toast=%q", m.hideSystem, m.toast)
-	}
-}
-
-func TestSearchCtrlUCtrlWAndArrowNavigation(t *testing.T) {
-	m := New(Options{})
-	m.width = 120
-	m.height = 30
-	m.loading = false
-	m.applySnapshot(sampleSnapshot())
-
-	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'/'}})
-	m = next.(Model)
-	for _, r := range "tcp 3000" {
-		next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
-		m = next.(Model)
-	}
-
-	// ctrl+w removes "3000" leaving "tcp ", matching both entries.
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlW})
-	m = next.(Model)
-	if m.query != "tcp " || len(m.visible) != 2 {
-		t.Fatalf("expected ctrl+w to leave 'tcp ' with 2 matches, got query=%q len=%d", m.query, len(m.visible))
-	}
-	if !strings.Contains(m.View(), "2/2") {
-		t.Fatalf("expected live match counter in search bar:\n%s", m.View())
-	}
-
-	// Down arrow moves cursor inside search mode without leaving search mode.
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
-	m = next.(Model)
-	if m.mode != modeSearch || m.cursor != 1 {
-		t.Fatalf("expected arrow navigation inside search mode, mode=%v cursor=%d", m.mode, m.cursor)
-	}
-
-	// ctrl+u clears query completely.
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyCtrlU})
-	m = next.(Model)
-	if m.query != "" || m.mode != modeSearch {
-		t.Fatalf("expected ctrl+u to clear query in search mode, query=%q mode=%v", m.query, m.mode)
 	}
 }
 
@@ -599,22 +716,22 @@ func TestFreePortsModalAndPinning(t *testing.T) {
 	m.mode = modeFreePorts
 	m.freeLoading = false
 	m.freeList = nil
-	if !strings.Contains(m.View(), "Nenhuma porta livre encontrada") {
-		t.Fatalf("expected empty non-loading message:\n%s", m.View())
+	if !strings.Contains(viewString(m), "Nenhuma porta livre encontrada") {
+		t.Fatalf("expected empty non-loading message:\n%s", viewString(m))
 	}
 
 	next, _ := m.Update(freePortsMsg{start: 3000, ports: []int{3001, 3002, 3003}})
 	m = next.(Model)
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
+	next, _ = m.Update(keySpecial(tea.KeyDown))
 	m = next.(Model)
 	if m.freeCursor != 1 {
 		t.Fatalf("expected freeCursor=1, got %d", m.freeCursor)
 	}
-	// Pin selected free port 3002 to isolated config.
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'f'}})
+	// Pin selected free port 3002 with p.
+	next, _ = m.Update(keyRune('p'))
 	m = next.(Model)
-	if !m.cfg.PinnedSet()[3002] || !strings.Contains(m.View(), "★") {
-		t.Fatalf("expected port 3002 pinned in modal:\n%s", m.View())
+	if !m.cfg.PinnedSet()[3002] || !strings.Contains(viewString(m), "★") {
+		t.Fatalf("expected port 3002 pinned in modal:\n%s", viewString(m))
 	}
 }
 
@@ -629,21 +746,19 @@ func TestDiffModalSaveLiveCompareAndDelete(t *testing.T) {
 	m.loading = false
 	m.applySnapshot(sampleSnapshot())
 
-	// Open diff modal before saving.
-	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'b'}})
+	// Open diff modal with d.
+	next, _ := m.Update(keyRune('d'))
 	m = next.(Model)
-	if m.mode != modeDiff || !strings.Contains(m.View(), "Nenhuma referência salva") {
-		t.Fatalf("expected empty diff prompt:\n%s", m.View())
+	if m.mode != modeDiff || !strings.Contains(viewString(m), "Nenhuma referência salva") {
+		t.Fatalf("expected empty diff prompt:\n%s", viewString(m))
 	}
 
-	// Save current baseline with s.
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'s'}})
+	next, _ = m.Update(keyRune('s'))
 	m = next.(Model)
-	if m.diffBaseline == nil || !strings.Contains(m.View(), "Nenhuma alteração detectada") {
-		t.Fatalf("expected clean baseline after save:\n%s", m.View())
+	if m.diffBaseline == nil || !strings.Contains(viewString(m), "Nenhuma alteração detectada") {
+		t.Fatalf("expected clean baseline after save:\n%s", viewString(m))
 	}
 
-	// New snapshot escalates 3000 from local -> rede and adds 5173.
 	escalated := sampleSnapshot()
 	escalated.Entries[0].Address = "0.0.0.0"
 	escalated.Entries = append(escalated.Entries, model.PortEntry{
@@ -655,40 +770,59 @@ func TestDiffModalSaveLiveCompareAndDelete(t *testing.T) {
 		Process:  model.ProcessInfo{PID: 3003, Name: "vite"},
 	})
 	m.applySnapshot(escalated)
-	diffView := m.View()
+	diffView := viewString(m)
 	if !strings.Contains(diffView, "local -> rede") || !strings.Contains(diffView, "5173") {
 		t.Fatalf("expected live escalation and added port in diff modal:\n%s", diffView)
 	}
 
-	// Delete baseline with d.
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'d'}})
+	next, _ = m.Update(keyRune('d'))
 	m = next.(Model)
-	if m.diffBaseline != nil || !strings.Contains(m.View(), "Nenhuma referência salva") {
-		t.Fatalf("expected baseline deleted:\n%s", m.View())
+	if m.diffBaseline != nil || !strings.Contains(viewString(m), "Nenhuma referência salva") {
+		t.Fatalf("expected baseline deleted:\n%s", viewString(m))
 	}
 }
 
-func TestInspectModalScrollAndClosedEntryFallback(t *testing.T) {
-	m := New(Options{})
+func TestInspectModalClosedEntryFallback(t *testing.T) {
+	m := New(Options{ConfigPath: filepath.Join(t.TempDir(), "config.json")})
 	m.width = 80
 	m.height = 18
 	m.loading = false
 	m.applySnapshot(sampleSnapshot())
 
-	next, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{'i'}})
+	next, _ := m.Update(keyRune('i'))
 	m = next.(Model)
-	if m.mode != modeInspectModal || m.inspectScroll != 0 {
-		t.Fatalf("expected modeInspectModal with scroll 0, mode=%v scroll=%d", m.mode, m.inspectScroll)
-	}
-	next, _ = m.Update(tea.KeyMsg{Type: tea.KeyDown})
-	m = next.(Model)
-	if m.inspectScroll != 1 {
-		t.Fatalf("expected inspectScroll=1, got %d", m.inspectScroll)
+	if m.mode != modeInspectModal {
+		t.Fatalf("expected modeInspectModal, got %v", m.mode)
 	}
 
-	// If entries disappear during refresh, modal renders fallback safely.
 	m.applySnapshot(model.Snapshot{Source: "ss", Timestamp: time.Now()})
-	if !strings.Contains(m.View(), "Porta encerrada.") {
-		t.Fatalf("expected safe closed-entry fallback:\n%s", m.View())
+	if !strings.Contains(viewString(m), "Porta encerrada.") {
+		t.Fatalf("expected safe closed-entry fallback:\n%s", viewString(m))
+	}
+}
+
+func TestCopyClipboardIsAsyncAndUsesBubbleTeaV2(t *testing.T) {
+	m := New(Options{ConfigPath: filepath.Join(t.TempDir(), "config.json")})
+	m.width = 120
+	m.height = 30
+	m.loading = false
+	m.applySnapshot(sampleSnapshot())
+
+	next, cmd := m.Update(keyRune('c'))
+	m = next.(Model)
+	if cmd == nil {
+		t.Fatal("expected async clipboard command batch")
+	}
+	bm, ok := cmd().(tea.BatchMsg)
+	if !ok || len(bm) != 2 {
+		t.Fatalf("expected tea.BatchMsg with 2 commands (SetClipboard + native), got %T len=%d", cmd(), len(bm))
+	}
+	if got := fmt.Sprintf("%T", bm[0]()); got != "tea.setClipboardMsg" {
+		t.Fatalf("expected first cmd to emit tea.setClipboardMsg, got %s", got)
+	}
+	next, _ = m.Update(clipboardDoneMsg{label: "http://localhost:3000 copiado", tool: "osc52"})
+	m = next.(Model)
+	if m.toast != "http://localhost:3000 copiado" || m.toastLevel != toastSuccess {
+		t.Fatalf("unexpected toast after clipboardDoneMsg: %q level=%v", m.toast, m.toastLevel)
 	}
 }

@@ -2,17 +2,35 @@ package tui
 
 import (
 	"context"
-	"encoding/base64"
-	"fmt"
-	"os"
 	"os/exec"
 	"strings"
 	"time"
+
+	tea "charm.land/bubbletea/v2"
 )
 
-// copyToClipboard tries native clipboard tools first (with a short timeout),
-// then falls back to OSC 52.
-func copyToClipboard(text string) string {
+type clipboardDoneMsg struct {
+	label string
+	tool  string
+}
+
+// copyToClipboardCmd copies text asynchronously via native clipboard tools
+// and emits OSC 52 through Bubble Tea v2's renderer (tea.SetClipboard),
+// never blocking Update or writing raw escape codes to os.Stdout.
+func copyToClipboardCmd(text, label string) tea.Cmd {
+	return tea.Batch(
+		tea.SetClipboard(text),
+		func() tea.Msg {
+			tool := copyWithNativeTool(text)
+			if tool == "" {
+				tool = "osc52"
+			}
+			return clipboardDoneMsg{label: label, tool: tool}
+		},
+	)
+}
+
+func copyWithNativeTool(text string) string {
 	candidates := [][]string{
 		{"pbcopy"},
 		{"wl-copy"},
@@ -33,8 +51,5 @@ func copyToClipboard(text string) string {
 			return c[0]
 		}
 	}
-	// OSC 52 fallback for terminals that support it (kitty, alacritty, wezterm, tmux, etc.).
-	encoded := base64.StdEncoding.EncodeToString([]byte(text))
-	fmt.Fprintf(os.Stdout, "\x1b]52;c;%s\x07", encoded)
-	return "osc52"
+	return ""
 }

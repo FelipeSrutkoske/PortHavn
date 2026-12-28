@@ -5,11 +5,15 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 )
 
-// Config persists lightweight user preferences such as pinned ports.
+const DefaultTheme = "charm"
+
+// Config persists lightweight user preferences such as pinned ports and theme.
 type Config struct {
-	PinnedPorts []int `json:"pinned_ports"`
+	PinnedPorts []int  `json:"pinned_ports"`
+	Theme       string `json:"theme,omitempty"`
 }
 
 // Path returns the default config file path.
@@ -106,6 +110,47 @@ func (c *Config) TogglePinned(port int) bool {
 	c.PinnedPorts = append(c.PinnedPorts, port)
 	c.PinnedPorts = normalizePorts(c.PinnedPorts)
 	return true
+}
+
+// ResolveTheme returns the effective theme ID using priority:
+// configured theme -> Ygg config theme fallback -> DefaultTheme.
+func ResolveTheme(configured string) string {
+	if t := strings.TrimSpace(configured); t != "" {
+		return t
+	}
+	if dir, err := os.UserConfigDir(); err == nil && dir != "" {
+		if t := readThemeField(filepath.Join(dir, "ygg", "config.json")); t != "" {
+			return t
+		}
+	}
+	return DefaultTheme
+}
+
+// ResolveThemeWithFallback resolves theme using an explicit fallback config path (for tests/custom setups).
+func ResolveThemeWithFallback(configured, yggConfigPath string) string {
+	if t := strings.TrimSpace(configured); t != "" {
+		return t
+	}
+	if strings.TrimSpace(yggConfigPath) != "" {
+		if t := readThemeField(yggConfigPath); t != "" {
+			return t
+		}
+	}
+	return DefaultTheme
+}
+
+func readThemeField(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	var raw struct {
+		Theme string `json:"theme"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(raw.Theme)
 }
 
 func normalizePorts(ports []int) []int {
