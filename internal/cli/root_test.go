@@ -457,20 +457,22 @@ func TestReadmeInstallCommandPassesEnv(t *testing.T) {
 	}
 
 	stubDir := t.TempDir()
-	curlStub := filepath.Join(stubDir, "curl")
-	stubScript := "#!/bin/sh\nprintf '%s\\n' 'printf \"INSTALL_DIR=%s VERSION=%s\\n\" \"${INSTALL_DIR:-default}\" \"${VERSION:-default}\"'\n"
-	if err := os.WriteFile(curlStub, []byte(stubScript), 0o755); err != nil {
-		t.Fatalf("failed to write curl stub: %v", err)
+	homeDir := t.TempDir()
+	installStub := filepath.Join(stubDir, "install.sh")
+	stubScript := "#!/bin/sh\nprintf \"INSTALL_DIR=%s VERSION=%s\\n\" \"${INSTALL_DIR:-default}\" \"${VERSION:-default}\"\n"
+	if err := os.WriteFile(installStub, []byte(stubScript), 0o755); err != nil {
+		t.Fatalf("failed to write install.sh stub: %v", err)
 	}
 
 	cmd := exec.Command("sh", "-c", installLine)
-	cmd.Env = append(os.Environ(), "PATH="+stubDir+":"+os.Getenv("PATH"))
+	cmd.Dir = stubDir
+	cmd.Env = append(os.Environ(), "HOME="+homeDir)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("failed running README install example %q: %v (%s)", installLine, err, string(out))
 	}
 	got := strings.TrimSpace(string(out))
-	want := "INSTALL_DIR=/usr/local/bin VERSION=v0.1.0"
+	want := "INSTALL_DIR=" + filepath.Join(homeDir, "bin") + " VERSION=v0.2.0"
 	if got != want {
 		t.Fatalf("README install command %q produced %q, want %q", installLine, got, want)
 	}
